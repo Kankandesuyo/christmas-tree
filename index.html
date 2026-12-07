@@ -15,10 +15,17 @@ html,body{margin:0;height:100%;background:#01030a;overflow:hidden;touch-action:n
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #bg{z-index:0}#fg{z-index:1}
 .msg{position:fixed;z-index:2;left:0;right:0;bottom:max(5vh,22px);text-align:center;pointer-events:none;color:#fff;
-  text-shadow:0 0 6px rgba(200,215,240,.55),0 0 22px rgba(120,150,220,.35)}
+}
 @font-face{font-family:'Great Vibes';font-style:normal;font-weight:400;font-display:swap;src:url(https://cdn.jsdelivr.net/npm/@fontsource/great-vibes@5.0.13/files/great-vibes-latin-400-normal.woff2) format('woff2')}
-.msg h1{margin:0;white-space:nowrap;font:400 clamp(38px,11.5vw,88px)/1.1 'Great Vibes','Snell Roundhand','Apple Chancery','Segoe Script',cursive;letter-spacing:.01em;color:#dfe5ee;opacity:0}
-.on .msg h1{animation:in 4s .4s forwards}
+.msg h1{margin:0;white-space:nowrap;font:400 clamp(32px,9.6vw,88px)/1.1 'Great Vibes','Snell Roundhand','Apple Chancery','Segoe Script',cursive;letter-spacing:.01em;opacity:0;padding:0 .2em;display:inline-block}
+.msg h1{background:linear-gradient(100deg,#aeb9cc 0%,#e9eef7 38%,#ffffff 50%,#e9eef7 62%,#aeb9cc 100%);background-size:250% 100%;background-position:150% 0;
+  -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 8px rgba(170,200,255,.55)) drop-shadow(0 0 24px rgba(110,150,240,.35));
+  -webkit-mask-image:linear-gradient(90deg,#000 42%,transparent 58%);mask-image:linear-gradient(90deg,#000 42%,transparent 58%);
+  -webkit-mask-size:250% 100%;mask-size:250% 100%;-webkit-mask-position:100% 0;mask-position:100% 0;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+/* 像钢笔一样从左往右写出来，写完后一道银色光泽缓缓扫过 */
+.on .msg h1{animation:write 3.6s .3s cubic-bezier(.5,.05,.3,1) forwards,sheen 7s 4s ease-in-out infinite}
+@keyframes write{from{opacity:1;-webkit-mask-position:100% 0;mask-position:100% 0}to{opacity:1;-webkit-mask-position:0 0;mask-position:0 0}}
+@keyframes sheen{0%{background-position:150% 0}55%,100%{background-position:-50% 0}}
 .gbtn{position:fixed;z-index:3;right:12px;top:max(10px,env(safe-area-inset-top));min-height:40px;padding:0 16px;border-radius:20px;border:1px solid rgba(180,210,255,.45);background:rgba(10,25,60,.55);color:#e4eeff;font:14px/1 sans-serif;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);cursor:pointer}
 .gbtn:focus-visible{outline:2px solid #9cc8ff;outline-offset:2px}
 .gpanel{position:fixed;z-index:3;right:12px;top:calc(max(10px,env(safe-area-inset-top)) + 50px);width:160px;pointer-events:none}
@@ -124,10 +131,10 @@ function scene() {
   }
   dust = [];
   bokeh = [];
-  for (let i = 0; i < (mobile ? 4 : 7); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
+  for (let i = 0; i < (mobile ? 9 : 14); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
   orns = [];
   const BALL = [[255,70,90],[255,200,90],[225,238,255],[120,190,255]];
-  for (let i = 0, N = mobile ? 34 : 50; i < N; i++) {
+  for (let i = 0, N = mobile ? 60 : 90; i < N; i++) {
     const type = i % 6 === 0 ? 'bell' : i % 6 < 3 ? 'flake' : 'ball';
     orns.push({ type, t: rnd(.14, .95), a: rnd(0, TAU), c: BALL[i % BALL.length], ph: rnd(0, TAU) });
   }
@@ -135,7 +142,7 @@ function scene() {
   stars = [];
   for (let i = 0; i < (mobile ? 110 : 200); i++) stars.push({ x: rnd(0, W), y: rnd(0, horizonY), r: rnd(.3, 1.2), ph: rnd(0, TAU) });
   snow = [];
-  for (let i = 0; i < (mobile ? 30 : 60); i++) snow.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(.5, 1.4), v: rnd(.15, .45), w: rnd(0, TAU) });
+  for (let i = 0; i < (mobile ? 50 : 100); i++) snow.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(.5, 1.6), v: rnd(.25, .8), w: rnd(0, TAU) });
   mtnB = ridge(mobile ? 10 : 16, horizonY, treeH * .12);
   mtnF = ridge(mobile ? 7 : 11, horizonY, treeH * .05);
   aur = [
@@ -178,7 +185,7 @@ let zoom = 1, zoomT = 1, fx = 0, fy = 0, fxT = null, fyT = null, ox = 0, oy = 0;
 let gesture = 'none';
 const setWorld = c => c.setTransform(DPR * zoom, 0, 0, DPR * zoom, DPR * ox, DPR * oy);
 const setScreen = c => c.setTransform(DPR, 0, 0, DPR, 0, 0);
-let rot = 0, rotV = 0.0028, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
+let rot = 0, rotV = 0.004, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
 const ease = x => 1 - Math.pow(1 - x, 1.4);
 // 开场：先有一颗星从天上落到地面，溅起光和涟漪，再沿螺旋往上把树建出来
 const FALL_SEC = 2.6, LAND_PAUSE = .7;
@@ -194,7 +201,7 @@ function frame(now) {
   const dt = lastT ? Math.min(now - lastT, 50) : 16.7; lastT = now;
   const m = dt / 16.7, T = now / 1000;
   time += m;
-  if (!drag) rotV += (0.0028 - rotV) * 0.02 * m;
+  if (!drag) rotV += (0.004 - rotV) * 0.02 * m;
   rot += rotV * m;
   zoom += (zoomT - zoom) * Math.min(1, .1 * m);
   fx += ((fxT ?? cx) - fx) * Math.min(1, .08 * m);
@@ -238,31 +245,49 @@ function frame(now) {
   // 白色螺旋光带
   const t0 = prog < 1 ? clamp01(front) : 0;
   if (t0 < 1) {
-    // 按前后深度分成 8 档，粗细和亮度逐档平滑过渡，整条光带粗细一致、不会忽粗忽细
-    const N = mobile ? 260 : 380, NB = 8, paths = [];
-    for (let b = 0; b < NB; b++) paths.push(new Path2D());
-    let px = 0, py = 0;
+    // 按「前后深度 × 高度」分档：转到前面亮、背面暗；从树尖往下由细渐粗，像一笔书法
+    const N = mobile ? 260 : 380, NB = 8, NT = 4, paths = [];
+    for (let b = 0; b < NB * NT; b++) paths.push(new Path2D());
+    const pts = [];
     for (let i = 0; i <= N; i++) {
       const t = t0 + (1 - t0) * i / N;
       const [x, y, z] = ribbonAt(t);
       const [sx, sy] = proj(x, y, z);
+      pts.push([sx, sy, t]);
       if (i) {
-        const r = Math.hypot(x, z) || 1, ff = clamp01(.5 - z / (2 * r));   // 1 = 正前方, 0 = 正后方
-        const P = paths[Math.min(NB - 1, Math.floor(ff * NB))];
-        P.moveTo(px, py); P.lineTo(sx, sy);
+        const r = Math.hypot(x, z) || 1, ff = clamp01(.5 - z / (2 * r));
+        const P = paths[Math.min(NB - 1, Math.floor(ff * NB)) * NT + Math.min(NT - 1, Math.floor(t * NT))];
+        P.moveTo(pts[i - 1][0], pts[i - 1][1]); P.lineTo(sx, sy);
       }
-      px = sx; py = sy;
     }
     ctx.lineCap = 'round';
-    for (let b = 0; b < NB; b++) {
-      const f = (b + .5) / NB, a = .18 + .82 * f * f, w = (.6 + .4 * f) / Math.sqrt(zoom);
-      const P = paths[b];
-      ctx.strokeStyle = `rgba(150,190,255,${(.06 * a).toFixed(3)})`; ctx.lineWidth = 6 * w; ctx.stroke(P);
-      ctx.strokeStyle = `rgba(215,230,255,${(.3 * a).toFixed(3)})`; ctx.lineWidth = 2.2 * w; ctx.stroke(P);
-      ctx.strokeStyle = `rgba(255,255,255,${(.9 * a).toFixed(3)})`; ctx.lineWidth = 1 * w; ctx.stroke(P);
+    for (let b = 0; b < NB; b++) for (let k = 0; k < NT; k++) {
+      const f = (b + .5) / NB, a = .18 + .82 * f * f;
+      const w = (.6 + .4 * f) * (.5 + 1.1 * (k + .5) / NT) / Math.sqrt(zoom);
+      const P = paths[b * NT + k];
+      ctx.strokeStyle = `rgba(90,150,255,${(.05 * a).toFixed(3)})`; ctx.lineWidth = 14 * w; ctx.stroke(P);
+      ctx.strokeStyle = `rgba(130,185,255,${(.12 * a).toFixed(3)})`; ctx.lineWidth = 6 * w; ctx.stroke(P);
+      ctx.strokeStyle = `rgba(200,225,255,${(.45 * a).toFixed(3)})`; ctx.lineWidth = 2.6 * w; ctx.stroke(P);
+      ctx.strokeStyle = `rgba(255,255,255,${(.95 * a).toFixed(3)})`; ctx.lineWidth = 1.2 * w; ctx.stroke(P);
+    }
+    // 两道流光沿光带缓缓滑下：一小段更亮更粗的白光，头亮尾淡
+    for (const h of heads.slice(0, 2)) {
+      const L = .05, tEnd = h.t, tStart = tEnd - L;
+      if (tStart < t0) continue;
+      for (let j = 0; j < 6; j++) {
+        const ta = tStart + L * j / 6, tb = tStart + L * (j + 1) / 6;
+        const [xa, ya, za] = ribbonAt(ta), [xb, yb, zb] = ribbonAt(tb);
+        if (zb > 0) continue;
+        const [pa, qa] = proj(xa, ya, za), [pb, qb] = proj(xb, yb, zb);
+        const g = (j + 1) / 6;
+        ctx.strokeStyle = `rgba(160,205,255,${(.25 * g).toFixed(3)})`; ctx.lineWidth = 9 * g / Math.sqrt(zoom);
+        ctx.beginPath(); ctx.moveTo(pa, qa); ctx.lineTo(pb, qb); ctx.stroke();
+        ctx.strokeStyle = `rgba(255,255,255,${(.9 * g).toFixed(3)})`; ctx.lineWidth = 3 * g / Math.sqrt(zoom);
+        ctx.beginPath(); ctx.moveTo(pa, qa); ctx.lineTo(pb, qb); ctx.stroke();
+      }
     }
     // 光带上飘落的光尘
-    for (let k = 0; k < 2; k++) if (Math.random() < m) {
+    for (let k = 0; k < 5; k++) if (Math.random() < m) {
       const t = rnd(t0, 1), [x, y, z] = ribbonAt(t);
       if (z > 0) continue;
       const [sx, sy] = proj(x, y, z);
@@ -271,7 +296,7 @@ function frame(now) {
   }
   // 光带上流动的亮点
   for (const h of heads) {
-    h.t += .0011 * m; if (h.t > 1) h.t -= 1;
+    h.t += .0008 * m; if (h.t > 1) h.t -= 1;
     if (h.t < t0) continue;
     const [x, y, z] = ribbonAt(h.t);
     const [sx, sy] = proj(x, y, z);
@@ -308,7 +333,7 @@ function frame(now) {
       ctx.drawImage(bellSpr(), sx - b / 2, sy - b / 2, b, b);
       ctx.globalCompositeOperation = 'lighter';
     }
-    else { ctx.globalAlpha *= .75; drawFlake(sx, sy, s * 1.5, time * .006 + o.ph); }
+    else drawFlake(sx, sy, s * 1.9, time * .008 + o.ph);
   }
   ctx.globalAlpha = 1;
 
@@ -322,7 +347,7 @@ function frame(now) {
   ctx.globalAlpha = 1;
 
   // 十字星芒
-  if (prog > .3 && Math.random() < .14 * m) glints.push({ t: rnd(Math.max(.05, front), 1), a: rnd(Math.PI, TAU) - rot, k: rnd(.6, 1.3), life: 0 });
+  if (prog > .3 && Math.random() < .3 * m) glints.push({ t: rnd(Math.max(.05, front), 1), a: rnd(Math.PI, TAU) - rot, k: rnd(.6, 1.3), life: 0 });
   for (let i = glints.length - 1; i >= 0; i--) {
     const q = glints[i];
     q.life += .03 * m;
@@ -394,7 +419,7 @@ function frame(now) {
   for (const b of bokeh) {
     b.x += b.vx * m; b.y += b.vy * m;
     if (b.y < -60) { b.y = H + 60; b.x = rnd(0, W); }
-    ctx.globalAlpha = .03 + .025 * Math.sin(time * .02 + b.ph);
+    ctx.globalAlpha = .05 + .04 * Math.sin(time * .02 + b.ph);
     ctx.drawImage(glowSpr(b.c), b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
   }
   ctx.globalAlpha = 1;
@@ -513,7 +538,7 @@ function drawBG(T, m, dt) {
     q.r += q.sp * m; q.life -= .0035 * m;
     if (q.life <= 0) { ripples.splice(i, 1); continue; }
     const fa = q.life * Math.min(1, (1 - q.life) * 8);
-    bx.strokeStyle = `rgba(150,190,255,${(.14 * fa).toFixed(3)})`; bx.lineWidth = .8;
+    bx.strokeStyle = `rgba(150,190,255,${(.22 * fa).toFixed(3)})`; bx.lineWidth = .8;
     bx.beginPath(); bx.ellipse(cx, groundY, q.r, q.r * TILT, 0, 0, TAU); bx.stroke();
     for (const [a, b] of q.pts) {
       bx.fillStyle = `rgba(210,230,255,${(fa * b * .8).toFixed(3)})`;
@@ -541,7 +566,7 @@ function drawBG(T, m, dt) {
   b1.globalCompositeOperation = 'lighter'; b1.globalAlpha = .2;
   for (const o of [-2, -1, 0, 1, 2]) b1.drawImage(bl2, 0, o);
   setScreen(bx);
-  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .55;
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .9;
   bx.drawImage(bl1, 0, 0, bw * BS, bh * BS);
   bx.globalAlpha = 1;
 }
@@ -638,7 +663,14 @@ function drawFlake(x, y, s, sp) {
 function drawStar(x, y, R) {
   if (R <= 0) return;
   const pulse = 1 + Math.sin(time * .05) * .1;
-  ctx.globalAlpha = .22; ctx.drawImage(glowSpr([110,160,255]), x - R * 4, y - R * 4, R * 8, R * 8); ctx.globalAlpha = 1;
+  ctx.globalAlpha = .22; ctx.drawImage(glowSpr([110,160,255]), x - R * 4, y - R * 4, R * 8, R * 8);
+  // 电影镜头般的横向光晕 + 一圈淡淡的光环
+  ctx.globalAlpha = .3 + .08 * Math.sin(time * .03);
+  ctx.drawImage(glowSpr([140,185,255]), x - R * 9, y - R * .35, R * 18, R * .7);
+  ctx.globalAlpha = .18;
+  ctx.strokeStyle = 'rgba(170,205,255,1)'; ctx.lineWidth = R * .08;
+  ctx.beginPath(); ctx.arc(x, y, R * 2.6 * (1 + Math.sin(time * .02) * .04), 0, TAU); ctx.stroke();
+  ctx.globalAlpha = 1;
   const ray = (ang, L, w, al) => {
     ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
     const g = ctx.createLinearGradient(0, 0, L, 0);
