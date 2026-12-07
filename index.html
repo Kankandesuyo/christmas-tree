@@ -88,9 +88,9 @@ function resize() {
   for (const c of [bg, fg]) { c.width = W * DPR; c.height = H * DPR; }
   bx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   mobile = W * H < 500000;
-  groundY = H * (W < H ? 0.7 : 0.76);
-  treeH = Math.min(groundY - H * 0.13, W * 1.4);
-  treeR = treeH * 0.3;
+  groundY = H * (W < H ? 0.74 : 0.8);
+  treeH = Math.min(groundY - H * 0.085, W * 1.25);
+  treeR = Math.min(treeH * 0.34, W * 0.46);
   treeTop = groundY - treeH;
   horizonY = groundY - treeH * 0.05;
   cx = W / 2;
@@ -127,8 +127,8 @@ function scene() {
   for (let i = 0; i < (mobile ? 9 : 14); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
   orns = [];
   const BALL = [[255,70,90],[255,200,90],[225,238,255],[120,190,255]];
-  for (let i = 0, N = mobile ? 46 : 70; i < N; i++) {
-    const type = i % 4 === 0 ? 'bell' : i % 4 === 1 ? 'flake' : 'ball';
+  for (let i = 0, N = mobile ? 60 : 90; i < N; i++) {
+    const type = i % 6 === 0 ? 'bell' : i % 6 < 3 ? 'flake' : 'ball';
     orns.push({ type, t: rnd(.14, .95), a: rnd(0, TAU), c: BALL[i % BALL.length], ph: rnd(0, TAU) });
   }
   heads = [0, .2, .4, .6, .8].map(t => ({ t }));
@@ -180,7 +180,15 @@ const setWorld = c => c.setTransform(DPR * zoom, 0, 0, DPR * zoom, DPR * ox, DPR
 const setScreen = c => c.setTransform(DPR, 0, 0, DPR, 0, 0);
 let rot = 0, rotV = 0.004, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
 const ease = x => 1 - Math.pow(1 - x, 1.4);
-function replay() { zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
+// 开场：先有一颗星从天上落到地面，溅起光和涟漪，再沿螺旋往上把树建出来
+const FALL_SEC = 2.6, LAND_PAUSE = .7;
+let introT = 0, landed = false, ftrail = [], flash = 0, landX = 0, landY = 0;
+function mkRipple(r, sp) {
+  const pts = [];
+  for (let i = 0, N = mobile ? 110 : 170; i < N; i++) pts.push([rnd(0, TAU), rnd(.3, 1)]);
+  ripples.push({ r, sp, life: 1, pts });
+}
+function replay() { introT = 0; landed = false; ftrail = []; flash = 0; zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
 
 function frame(now) {
   const dt = lastT ? Math.min(now - lastT, 50) : 16.7; lastT = now;
@@ -194,7 +202,8 @@ function frame(now) {
   ox = fx * (1 - zoom); oy = fy * (1 - zoom);
   if (gesture === 'open') zoomT = Math.min(ZMAX, zoomT * Math.exp(.7 * dt / 1000));
   else if (gesture === 'pinch') zoomT = Math.max(ZMIN, zoomT * Math.exp(-.7 * dt / 1000));
-  if (prog < 1) prog = Math.min(1, prog + dt / 1000 / BUILD_SEC);
+  introT += dt / 1000;
+  if (prog < 1 && introT > FALL_SEC + LAND_PAUSE) prog = Math.min(1, prog + dt / 1000 / BUILD_SEC);
   const front = 1.04 - ease(prog) * 1.14;
   const flow = clamp01((prog - .85) / .15);
 
@@ -229,21 +238,30 @@ function frame(now) {
   // 白色螺旋光带
   const t0 = prog < 1 ? clamp01(front) : 0;
   if (t0 < 1) {
-    const N = mobile ? 220 : 320, pf = new Path2D(), pb = new Path2D();
+    // 按前后深度分成 8 档，粗细和亮度逐档平滑过渡，整条光带粗细一致、不会忽粗忽细
+    const N = mobile ? 260 : 380, NB = 8, paths = [];
+    for (let b = 0; b < NB; b++) paths.push(new Path2D());
     let px = 0, py = 0;
     for (let i = 0; i <= N; i++) {
       const t = t0 + (1 - t0) * i / N;
       const [x, y, z] = ribbonAt(t);
       const [sx, sy] = proj(x, y, z);
-      if (i) { const P = z > 0 ? pb : pf; P.moveTo(px, py); P.lineTo(sx, sy); }
+      if (i) {
+        const r = Math.hypot(x, z) || 1, ff = clamp01(.5 - z / (2 * r));   // 1 = 正前方, 0 = 正后方
+        const P = paths[Math.min(NB - 1, Math.floor(ff * NB))];
+        P.moveTo(px, py); P.lineTo(sx, sy);
+      }
       px = sx; py = sy;
     }
     ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(170,200,255,.2)'; ctx.lineWidth = 1.1; ctx.stroke(pb);
-    ctx.strokeStyle = 'rgba(90,150,255,.05)'; ctx.lineWidth = 16; ctx.stroke(pf);
-    ctx.strokeStyle = 'rgba(130,185,255,.12)'; ctx.lineWidth = 7; ctx.stroke(pf);
-    ctx.strokeStyle = 'rgba(200,225,255,.45)'; ctx.lineWidth = 3; ctx.stroke(pf);
-    ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.3; ctx.stroke(pf);
+    for (let b = 0; b < NB; b++) {
+      const f = (b + .5) / NB, a = .18 + .82 * f * f, w = .6 + .4 * f;
+      const P = paths[b];
+      ctx.strokeStyle = `rgba(90,150,255,${(.05 * a).toFixed(3)})`; ctx.lineWidth = 16 * w; ctx.stroke(P);
+      ctx.strokeStyle = `rgba(130,185,255,${(.12 * a).toFixed(3)})`; ctx.lineWidth = 7 * w; ctx.stroke(P);
+      ctx.strokeStyle = `rgba(200,225,255,${(.45 * a).toFixed(3)})`; ctx.lineWidth = 3 * w; ctx.stroke(P);
+      ctx.strokeStyle = `rgba(255,255,255,${(.95 * a).toFixed(3)})`; ctx.lineWidth = 1.4 * w; ctx.stroke(P);
+    }
     // 光带上飘落的光尘
     for (let k = 0; k < 5; k++) if (Math.random() < m) {
       const t = rnd(t0, 1), [x, y, z] = ribbonAt(t);
@@ -278,7 +296,7 @@ function frame(now) {
       ctx.drawImage(dotSpr([255,255,255]), sx - s * .9, sy - s * .9, s * .9, s * .9);   // 高光
     }
     else if (o.type === 'bell') drawBell(sx, sy, s * 1.25);
-    else drawFlake(sx, sy, s * 1.3, time * .01 + o.ph);
+    else drawFlake(sx, sy, s * 1.9, time * .008 + o.ph);
   }
   ctx.globalAlpha = 1;
 
@@ -305,18 +323,42 @@ function frame(now) {
     ctx.drawImage(glowSpr([170,210,255]), sx - L * .35, sy - L * .35, L * .7, L * .7);
   }
 
-  // 开场：三颗星沿螺旋往上转
-  if (prog < 1 && front > -0.02) {
-    const t = clamp01(front);
-    for (let k = 0; k < 3; k++) {
-      const a = t * TAU * TURNS + rot + k * TAU / 3;
-      const r = treeR * t * 1.02 + 5 + Math.pow(t, 3) * flareMax;
-      const [sx, sy, sc] = proj(Math.cos(a) * r, t * treeH, Math.sin(a) * r);
-      const R = 16 * sc;
-      ctx.drawImage(glowSpr([170,210,255]), sx - R, sy - R, R * 2, R * 2);
-      for (let n = 0; n < 3; n++) if (Math.random() < m)
-        sparks.push({ x: sx, y: sy, vx: rnd(-.8, .8), vy: rnd(.2, 1.4), life: rnd(.5, .9), c: pickCol() });
+  // 开场第一幕：一颗星从天上划落到螺旋的起点
+  const [lx, ly] = proj(...ribbonAt(1));
+  if (introT < FALL_SEC) {
+    const k = introT / FALL_SEC, e = k * k;   // 越落越快
+    const x0 = cx + W * .42, y0 = treeTop - H * .22;
+    const x = x0 + (lx - x0) * k, y = y0 + (ly - y0) * e;
+    ftrail.push([x, y]); if (ftrail.length > 28) ftrail.shift();
+    ctx.lineCap = 'round';
+    for (let i = 1; i < ftrail.length; i++) {
+      const f = i / ftrail.length;
+      ctx.strokeStyle = `rgba(200,225,255,${(.7 * f).toFixed(3)})`; ctx.lineWidth = 4.5 * f;
+      ctx.beginPath(); ctx.moveTo(...ftrail[i - 1]); ctx.lineTo(...ftrail[i]); ctx.stroke();
     }
+    ctx.drawImage(glowSpr([170,210,255]), x - 26, y - 26, 52, 52);
+    drawStar(x, y, treeH * .022);
+    if (Math.random() < m) sparks.push({ x, y, vx: rnd(-.6, .6), vy: rnd(-.6, .4), life: rnd(.5, .9), c: pickCol() });
+  } else if (!landed) {
+    // 落地：一团星光、闪光和几圈涟漪
+    landed = true; flash = 1; landX = lx; landY = ly; ftrail = [];
+    for (let i = 0; i < 160; i++) {
+      const a = rnd(Math.PI, TAU), v = rnd(1, 5.5);
+      sparks.push({ x: lx, y: ly, vx: Math.cos(a) * v, vy: Math.sin(a) * v * .8, life: 1, c: Math.random() < .2 ? [255,215,140] : pickCol() });
+    }
+    mkRipple(4, treeR * .016); mkRipple(2, treeR * .011); mkRipple(1, treeR * .007);
+  }
+  // 第二幕：落地的星停一下，然后沿螺旋往上转，边转边把树建出来，最后成为树顶的星
+  if (landed && prog < 1 && front > -0.02) {
+    const t = clamp01(front);
+    const [x, y, z] = ribbonAt(t);
+    const [sx, sy, sc] = proj(x, y, z);
+    const pulse = prog === 0 ? 1 + .25 * Math.sin(introT * 9) : 1;
+    const R = 22 * sc * pulse;
+    ctx.drawImage(glowSpr([170,210,255]), sx - R, sy - R, R * 2, R * 2);
+    drawStar(sx, sy, treeH * .02 * pulse);
+    for (let n = 0; n < 4; n++) if (Math.random() < m)
+      sparks.push({ x: sx, y: sy, vx: rnd(-.8, .8), vy: rnd(.2, 1.4), life: rnd(.5, .9), c: pickCol() });
   }
 
   for (let i = sparks.length - 1; i >= 0; i--) {
@@ -452,11 +494,11 @@ function drawBG(T, m, dt) {
     rippleT = 0;
     const pts = [];
     for (let i = 0, N = mobile ? 110 : 170; i < N; i++) pts.push([rnd(0, TAU), rnd(.3, 1)]);
-    ripples.push({ r: treeR * 1.05, life: 1, pts });
+    ripples.push({ r: treeR * 1.05, sp: treeR * .0045, life: 1, pts });
   }
   for (let i = ripples.length - 1; i >= 0; i--) {
     const q = ripples[i];
-    q.r += treeR * .0045 * m; q.life -= .0035 * m;
+    q.r += q.sp * m; q.life -= .0035 * m;
     if (q.life <= 0) { ripples.splice(i, 1); continue; }
     const fa = q.life * Math.min(1, (1 - q.life) * 8);
     bx.strokeStyle = `rgba(150,190,255,${(.22 * fa).toFixed(3)})`; bx.lineWidth = .8;
@@ -465,6 +507,14 @@ function drawBG(T, m, dt) {
       bx.fillStyle = `rgba(210,230,255,${(fa * b * .8).toFixed(3)})`;
       bx.fillRect(cx + Math.cos(a) * q.r, groundY + Math.sin(a) * q.r * TILT, 1.4, 1.4);
     }
+  }
+
+  // 落地闪光
+  if (flash > 0) {
+    flash = Math.max(0, flash - dt / 900);
+    const fr = treeR * (1.8 - flash), fg2 = bx.createRadialGradient(landX, landY, 0, landX, landY, fr);
+    fg2.addColorStop(0, `rgba(200,225,255,${(.6 * flash).toFixed(3)})`); fg2.addColorStop(1, 'rgba(120,170,255,0)');
+    bx.fillStyle = fg2; bx.fillRect(landX - fr, landY - fr, fr * 2, fr * 2);
   }
 
   // 泛光：把树缩小、模糊后叠在背景上，树周围晕出一层柔光
@@ -497,11 +547,23 @@ function drawBell(x, y, s) {
   ctx.beginPath(); ctx.arc(x, y + s * .85, s * .2, 0, TAU); ctx.fill();
 }
 function drawFlake(x, y, s, sp) {
-  ctx.strokeStyle = 'rgba(235,245,255,.9)'; ctx.lineWidth = .8;
+  // 六角雪花：主干 + 两对小枝 + 柔光底
+  const ga = ctx.globalAlpha;
+  ctx.globalAlpha = ga * .55;
+  ctx.drawImage(glowSpr([170,210,255]), x - s * 1.4, y - s * 1.4, s * 2.8, s * 2.8);
+  ctx.globalAlpha = ga;
+  ctx.strokeStyle = 'rgba(240,248,255,.95)'; ctx.lineWidth = .9; ctx.lineCap = 'round';
   ctx.beginPath();
-  for (let k = 0; k < 3; k++) {
-    const a = sp + k * Math.PI / 3, c = Math.cos(a) * s, d = Math.sin(a) * s;
-    ctx.moveTo(x - c, y - d); ctx.lineTo(x + c, y + d);
+  for (let k = 0; k < 6; k++) {
+    const a = sp + k * Math.PI / 3, ca = Math.cos(a), sa = Math.sin(a);
+    ctx.moveTo(x, y); ctx.lineTo(x + ca * s, y + sa * s);
+    for (const [d, L] of [[.45, .32], [.72, .22]]) {
+      const bx0 = x + ca * s * d, by0 = y + sa * s * d;
+      for (const sg of [-1, 1]) {
+        const b = a + sg * .8;
+        ctx.moveTo(bx0, by0); ctx.lineTo(bx0 + Math.cos(b) * s * L, by0 + Math.sin(b) * s * L);
+      }
+    }
   }
   ctx.stroke();
 }
