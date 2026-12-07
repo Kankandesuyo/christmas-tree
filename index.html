@@ -720,22 +720,27 @@ const gstat = document.getElementById('gstat');
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODELS = ['https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'];
 try { MODELS.unshift(new URL('hand_landmarker.task', location.href).href); } catch (e) {}   // 优先用同目录下的模型（国内也能加载）
-// 手部识别放在后台线程（Web Worker）里跑，主线程只管画面，动画不会卡
-const W_SRC = `let lm = null;
+// 手部识别放在后台线程（Web Worker）里跑，主线程只管画面，动画不会卡。
+// 后台线程一边加载识别程序，主线程一边下载模型（显示进度），两者同时进行。
+const W_SRC = `let lm = null, files = null, filesP = null;
 self.onmessage = async e => {
   const d = e.data;
   if (d.type === 'init') {
-    try {
+    filesP = (async () => {
       const src = await (await fetch(d.mp + '/vision_bundle.cjs')).text();
       const module = { exports: {} };
       (new Function('module', 'exports', src))(module, module.exports);
       const { FilesetResolver, HandLandmarker } = module.exports;
-      const files = await FilesetResolver.forVisionTasks(d.mp + '/wasm');
-      for (const url of d.models) {
-        try { lm = await HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: url, delegate: 'CPU' }, runningMode: 'VIDEO', numHands: 1 }); break; } catch (x) {}
-      }
-      postMessage({ type: lm ? 'ready' : 'fail' });
-    } catch (x) { postMessage({ type: 'fail' }); }
+      self.HL = HandLandmarker;
+      return FilesetResolver.forVisionTasks(d.mp + '/wasm');
+    })();
+    filesP.then(() => postMessage({ type: 'lib' }), () => postMessage({ type: 'fail', why: 'lib' }));
+  } else if (d.type === 'model') {
+    try {
+      files = await filesP;
+      lm = await self.HL.createFromOptions(files, { baseOptions: { modelAssetBuffer: d.buf, delegate: 'CPU' }, runningMode: 'VIDEO', numHands: 1 });
+      postMessage({ type: 'ready' });
+    } catch (x) { postMessage({ type: 'fail', why: 'model' }); }
   } else if (d.type === 'frame') {
     let res = null;
     try { res = lm.detectForVideo(d.bmp, d.ts); } catch (x) {}
@@ -743,46 +748,79 @@ self.onmessage = async e => {
     postMessage({ type: 'result', lm: (res && res.landmarks && res.landmarks[0]) || null });
   }
 };`;
-let worker = null, ready = false, busy = false, gOn = false, lastSeen = 0, lastSend = 0;
+const MODEL_BYTES = 7819105;
+let worker = null, ready = false, busy = false, gOn = false, lastSeen = 0, lastSend = 0, loadP = null, loadMsg = '正在准备手势识别…', libOk = false, prevHX = null;
 gcv.width = 160; gcv.height = 120;
+const setLoad = msg => { loadMsg = msg; if (gOn && !ready) gstat.textContent = msg; };
+
+async function fetchModel() {
+  for (const url of MODELS) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok || !r.body) continue;
+      const reader = r.body.getReader(), chunks = [];
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value); got += value.length;
+        setLoad(`正在下载手势模型 ${Math.min(99, Math.floor(got / MODEL_BYTES * 100))}%`);
+      }
+      const buf = new Uint8Array(got);
+      let o = 0;
+      for (const c of chunks) { buf.set(c, o); o += c.length; }
+      return buf;
+    } catch (e) {}
+  }
+  return null;
+}
 
 function startWorker() {
-  return new Promise(res => {
+  return new Promise(async res => {
     worker = new Worker(URL.createObjectURL(new Blob([W_SRC], { type: 'text/javascript' })));
     worker.onmessage = e => {
       const d = e.data;
-      if (d.type === 'ready') { ready = true; res(true); }
-      else if (d.type === 'fail') res(false);
+      if (d.type === 'lib') libOk = true;
+      else if (d.type === 'ready') { ready = true; res(true); }
+      else if (d.type === 'fail') { setLoad(d.why === 'lib' ? '识别程序下载失败，请检查网络' : '手势模型启动失败'); res(false); }
       else if (d.type === 'result') { busy = false; onHand(d.lm); }
     };
     worker.onerror = () => res(false);
-    worker.postMessage({ type: 'init', mp: MP, models: MODELS });
+    worker.postMessage({ type: 'init', mp: MP });
+    const buf = await fetchModel();
+    if (!buf) { setLoad('手势模型下载失败，请检查网络'); res(false); return; }
+    setLoad(libOk ? '正在启动识别…' : '正在下载识别程序…');
+    worker.postMessage({ type: 'model', buf }, [buf.buffer]);
   });
 }
 
 gbtn.addEventListener('click', async () => {
   if (gOn || !gpanel.hidden) { stopCam(); return; }
   gpanel.hidden = false; gpanel.classList.remove('err'); gstat.textContent = '正在打开摄像头…';
+  // 模型和摄像头同时开始，不用等授权弹窗
+  if (!ready && !loadP) loadP = startWorker();
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('nocam');
     cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 320, height: 240 }, audio: false });
     await cam.play();
   } catch (err) {
     gpanel.classList.add('err');
-    gstat.textContent = err.name === 'NotAllowedError' ? '摄像头权限被拒绝，请在浏览器设置里允许' : '这里无法打开摄像头，请用 https 网址打开';
+    const inApp = /MicroMessenger|QQ\/|aweme|Bytedance|Weibo|DingTalk/i.test(navigator.userAgent);
+    gstat.textContent = inApp ? '当前 App 内无法用摄像头，请点右上角，选择「在浏览器打开」'
+      : err.name === 'NotAllowedError' ? '摄像头权限被拒绝，请在浏览器设置里允许'
+      : '这里无法打开摄像头，请用 https 网址打开';
     return;
   }
   gOn = true; gbtn.textContent = '关闭手势';
   if (!ready) {
-    gstat.textContent = '正在加载手势模型…';
-    if (!worker && !(await startWorker())) {
-      worker = null;
-      gstat.textContent = '手势模型加载失败，请检查网络';
+    gstat.textContent = loadMsg;
+    if (!(await loadP)) {
+      loadP = null; if (worker) worker.terminate(); worker = null;
       return;
     }
   }
   if (!gOn) return;
-  gstat.textContent = '张开手放大 · 捏合缩小';
+  gstat.textContent = '张开手放大 · 捏合缩小 · 左右挥手转树';
   requestAnimationFrame(sendFrame);
 });
 
@@ -810,7 +848,7 @@ function onHand(lm) {
   const now = performance.now();
   gx.clearRect(0, 0, 160, 120);
   if (!lm) {
-    gesture = 'none';
+    gesture = 'none'; prevHX = null;
     if (now - lastSeen > 1500) gstat.textContent = '把手放到镜头前';
     return;
   }
@@ -819,7 +857,11 @@ function onHand(lm) {
   const palm = d(0, 9) || 1e-3;
   const pinch = d(4, 8) / palm;
   const open = (d(8, 0) + d(12, 0) + d(16, 0) + d(20, 0)) / 4 / palm;
-  gesture = open < 1.15 ? 'hold' : pinch < .35 ? 'pinch' : open > 1.6 ? 'open' : 'hold';
+  gesture = open < 1.1 ? 'hold' : pinch < .42 ? 'pinch' : open > 1.5 ? 'open' : 'hold';
+  // 左右挥手：手横向移动多快，树就转多快
+  const hx = 1 - lm[9].x;
+  if (prevHX !== null && !drag) rotV = Math.max(-.08, Math.min(.08, rotV + (hx - prevHX) * .5));
+  prevHX = hx;
   gstat.textContent = gesture === 'open' ? '张开：放大' : gesture === 'pinch' ? '捏合：缩小' : '保持';
   // 镜头画面是镜像的，所以 x 取反；手在哪儿就放大哪儿
   fxT = (1 - lm[9].x) * W; fyT = lm[9].y * H;
