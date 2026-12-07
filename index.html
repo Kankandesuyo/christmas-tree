@@ -48,7 +48,19 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 const clamp01 = x => x < 0 ? 0 : x > 1 ? 1 : x;
 const TILT = 0.2, TURNS = 6.5, BUILD_SEC = 11;
 
-const PAL = [[235,242,255],[205,222,255],[255,255,255],[175,205,255],[220,230,250],[150,190,255],[255,255,255]];
+const PAL = [[235,242,255],[205,222,255],[255,255,255],[175,205,255],[220,230,250],[150,190,255],[255,255,255],[255,236,200]];
+// 小号圆形柔光点：亮芯 + 柔和光晕，比方块像素细腻得多
+const DOT = new Map();
+function dotSpr(c) {
+  const key = c.join();
+  if (DOT.has(key)) return DOT.get(key);
+  const g = document.createElement('canvas'); g.width = g.height = 24;
+  const x = g.getContext('2d'), gr = x.createRadialGradient(12, 12, 0, 12, 12, 12);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.16, `rgba(${c},1)`);
+  gr.addColorStop(.34, `rgba(${c},.35)`); gr.addColorStop(1, `rgba(${c},0)`);
+  x.fillStyle = gr; x.fillRect(0, 0, 24, 24);
+  DOT.set(key, g); return g;
+}
 const pickCol = () => PAL[(Math.random() * PAL.length) | 0];
 
 // 预渲染柔光贴图
@@ -66,8 +78,9 @@ function glowSpr(c) {
 
 const aurC = document.createElement('canvas'), ax = aurC.getContext('2d');
 const aurB = document.createElement('canvas'), bb = aurB.getContext('2d');
+const bl1 = document.createElement('canvas'), b1 = bl1.getContext('2d'), bl2 = document.createElement('canvas'), b2 = bl2.getContext('2d');
 let W, H, DPR, cx, groundY, horizonY, treeTop, treeH, treeR, flareMax, mobile;
-let sand = [], orns = [], glints = [], sparks = [], snow = [], stars = [], heads = [], ripples = [], mtnB = [], mtnF = [], aur = [];
+let dust = [], bokeh = [], sand = [], orns = [], glints = [], sparks = [], snow = [], stars = [], heads = [], ripples = [], mtnB = [], mtnF = [], aur = [];
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -100,10 +113,21 @@ function ridge(n, base, hmax) {
 
 function scene() {
   sand = [];
-  for (let i = 0, N = mobile ? 4800 : 9500; i < N; i++) sand.push(newSand(true));
+  for (let i = 0, N = mobile ? 5200 : 10500; i < N; i++) sand.push(newSand(true));
+  // 每层枝叶的下沿：一圈不流动的亮点，勾出清晰的层次轮廓
+  for (let i = 0, N = mobile ? 1300 : 2400; i < N; i++) {
+    const tier = 1 + Math.floor(Math.pow(Math.random(), .6) * 7);
+    const p = newSand(true);
+    p.t = tier / 7 - rnd(0, .012); p.k = rnd(.97, 1.04); p.rim = true;
+    p.sz = rnd(.8, 1.5); p.sp = .0015; p.c = Math.random() < .25 ? [255,236,200] : [235,244,255]; p.spr = dotSpr(p.c);
+    sand.push(p);
+  }
+  dust = [];
+  bokeh = [];
+  for (let i = 0; i < (mobile ? 9 : 14); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
   orns = [];
   const BALL = [[255,70,90],[255,200,90],[225,238,255],[120,190,255]];
-  for (let i = 0, N = mobile ? 30 : 44; i < N; i++) {
+  for (let i = 0, N = mobile ? 46 : 70; i < N; i++) {
     const type = i % 4 === 0 ? 'bell' : i % 4 === 1 ? 'flake' : 'ball';
     orns.push({ type, t: rnd(.14, .95), a: rnd(0, TAU), c: BALL[i % BALL.length], ph: rnd(0, TAU) });
   }
@@ -129,10 +153,12 @@ function newSand(init) {
     k: Math.random() < .8 ? rnd(.88, 1.03) : rnd(.25, .88),
     v: rnd(.0006, .0016), sp: rnd(.003, .009),
     c: pickCol(),
-    sz: Math.random() < .05 ? rnd(1.7, 2.4) : rnd(.6, 1.35),
+    sz: Math.random() < .05 ? rnd(1.6, 2.2) : rnd(.55, 1.2),
     tw: rnd(0, TAU)
   };
 }
+const _ns = newSand;
+newSand = init => { const p = _ns(init); p.spr = dotSpr(p.c); return p; };
 
 // 一层层的枝叶：锯齿状圆锥
 const radiusAt = t => { const f = (t * 7) % 1; return treeR * t * (0.78 + 0.22 * f); };
@@ -175,14 +201,14 @@ function frame(now) {
   // ---------- 前景：树 ----------
   setScreen(ctx);
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = `rgba(0,0,0,${Math.min(1, .36 * m).toFixed(3)})`;
+  ctx.fillStyle = `rgba(0,0,0,${Math.min(1, .5 * m).toFixed(3)})`;
   ctx.fillRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter';
   setWorld(ctx);
 
   for (let i = 0; i < sand.length; i++) {
     const p = sand[i];
-    p.t += p.v * (0.6 + p.t) * flow * m;
+    if (!p.rim) p.t += p.v * (0.6 + p.t) * flow * m;
     p.a += p.sp * (0.3 + 0.7 * flow) * m;
     if (p.t >= 1) { sand[i] = newSand(false); continue; }
     const d = prog >= 1 ? 1 : clamp01((p.t - front) / 0.12);
@@ -194,11 +220,11 @@ function frame(now) {
     const [sx, sy, sc] = proj(Math.cos(a) * r, p.t * treeH, z);
     let al = (1 - (Math.sin(a) + 1) * .3) * (0.65 + 0.35 * Math.sin(time * .08 + p.tw)) * de;
     if (p.t < .04) al *= p.t / .04;
-    const [R, G, B] = p.c;
-    ctx.fillStyle = `rgba(${R},${G},${B},${al.toFixed(3)})`;
-    const s = p.sz * sc;
-    ctx.fillRect(sx - s / 2, sy - s / 2, s, s);
+    const s = p.sz * sc * 2.8;
+    ctx.globalAlpha = al > 1 ? 1 : al;
+    ctx.drawImage(p.spr, sx - s / 2, sy - s / 2, s, s);
   }
+  ctx.globalAlpha = 1;
 
   // 白色螺旋光带
   const t0 = prog < 1 ? clamp01(front) : 0;
@@ -214,8 +240,17 @@ function frame(now) {
     }
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(170,200,255,.2)'; ctx.lineWidth = 1.1; ctx.stroke(pb);
-    ctx.strokeStyle = 'rgba(120,170,255,.09)'; ctx.lineWidth = 8; ctx.stroke(pf);
-    ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.7; ctx.stroke(pf);
+    ctx.strokeStyle = 'rgba(90,150,255,.05)'; ctx.lineWidth = 16; ctx.stroke(pf);
+    ctx.strokeStyle = 'rgba(130,185,255,.12)'; ctx.lineWidth = 7; ctx.stroke(pf);
+    ctx.strokeStyle = 'rgba(200,225,255,.45)'; ctx.lineWidth = 3; ctx.stroke(pf);
+    ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 1.3; ctx.stroke(pf);
+    // 光带上飘落的光尘
+    for (let k = 0; k < 5; k++) if (Math.random() < m) {
+      const t = rnd(t0, 1), [x, y, z] = ribbonAt(t);
+      if (z > 0) continue;
+      const [sx, sy] = proj(x, y, z);
+      dust.push({ x: sx, y: sy, vx: rnd(-.25, .25), vy: rnd(.15, .6), life: 1, s: rnd(1.5, 3.5), c: Math.random() < .2 ? [255,230,180] : [200,225,255] });
+    }
   }
   // 光带上流动的亮点
   for (const h of heads) {
@@ -238,9 +273,21 @@ function frame(now) {
     const [sx, sy, sc] = proj(Math.cos(a) * r, o.t * treeH, z);
     ctx.globalAlpha = (z > 0 ? .15 : 1) * d;
     const s = treeH * .014 * sc * (.85 + .15 * Math.sin(time * .06 + o.ph));
-    if (o.type === 'ball') ctx.drawImage(glowSpr(o.c), sx - s * 1.8, sy - s * 1.8, s * 3.6, s * 3.6);
+    if (o.type === 'ball') {
+      ctx.drawImage(glowSpr(o.c), sx - s * 2.2, sy - s * 2.2, s * 4.4, s * 4.4);
+      ctx.drawImage(dotSpr([255,255,255]), sx - s * .9, sy - s * .9, s * .9, s * .9);   // 高光
+    }
     else if (o.type === 'bell') drawBell(sx, sy, s * 1.25);
     else drawFlake(sx, sy, s * 1.3, time * .01 + o.ph);
+  }
+  ctx.globalAlpha = 1;
+
+  for (let i = dust.length - 1; i >= 0; i--) {
+    const q = dust[i];
+    q.x += q.vx * m; q.y += q.vy * m; q.life -= .012 * m;
+    if (q.life <= 0) { dust.splice(i, 1); continue; }
+    ctx.globalAlpha = q.life;
+    ctx.drawImage(dotSpr(q.c), q.x - q.s, q.y - q.s, q.s * 2, q.s * 2);
   }
   ctx.globalAlpha = 1;
 
@@ -289,6 +336,14 @@ function frame(now) {
   }
 
   setScreen(ctx);
+  // 前景朦胧光斑
+  for (const b of bokeh) {
+    b.x += b.vx * m; b.y += b.vy * m;
+    if (b.y < -60) { b.y = H + 60; b.x = rnd(0, W); }
+    ctx.globalAlpha = .05 + .04 * Math.sin(time * .02 + b.ph);
+    ctx.drawImage(glowSpr(b.c), b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+  }
+  ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
   for (const f of snow) {
     f.y += f.v * m; f.w += .02 * m; f.x += Math.sin(f.w) * .35 * m;
@@ -411,6 +466,22 @@ function drawBG(T, m, dt) {
       bx.fillRect(cx + Math.cos(a) * q.r, groundY + Math.sin(a) * q.r * TILT, 1.4, 1.4);
     }
   }
+
+  // 泛光：把树缩小、模糊后叠在背景上，树周围晕出一层柔光
+  const BS = 6, bw = Math.ceil(W / BS), bh = Math.ceil(H / BS);
+  if (bl1.width !== bw || bl1.height !== bh) { bl1.width = bl2.width = bw; bl1.height = bl2.height = bh; }
+  b1.globalCompositeOperation = 'source-over'; b1.globalAlpha = 1; b1.clearRect(0, 0, bw, bh);
+  b1.drawImage(fg, 0, 0, bw, bh);
+  b2.globalCompositeOperation = 'source-over'; b2.globalAlpha = 1; b2.clearRect(0, 0, bw, bh);
+  b2.globalCompositeOperation = 'lighter'; b2.globalAlpha = .2;
+  for (const o of [-2, -1, 0, 1, 2]) b2.drawImage(bl1, o, 0);
+  b1.globalCompositeOperation = 'source-over'; b1.globalAlpha = 1; b1.clearRect(0, 0, bw, bh);
+  b1.globalCompositeOperation = 'lighter'; b1.globalAlpha = .2;
+  for (const o of [-2, -1, 0, 1, 2]) b1.drawImage(bl2, 0, o);
+  setScreen(bx);
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .9;
+  bx.drawImage(bl1, 0, 0, bw * BS, bh * BS);
+  bx.globalAlpha = 1;
 }
 
 function drawBell(x, y, s) {
@@ -516,9 +587,47 @@ const gbtn = document.getElementById('gbtn'), gpanel = document.getElementById('
 const cam = document.getElementById('cam'), gcv = document.getElementById('gcv'), gx = gcv.getContext('2d');
 const gstat = document.getElementById('gstat');
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-const MODELS = ['hand_landmarker.task', 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'];
-let landmarker = null, gOn = false, lastVT = -1, lastDet = 0, lastSeen = 0;
+const MODELS = ['https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'];
+try { MODELS.unshift(new URL('hand_landmarker.task', location.href).href); } catch (e) {}   // 优先用同目录下的模型（国内也能加载）
+// 手部识别放在后台线程（Web Worker）里跑，主线程只管画面，动画不会卡
+const W_SRC = `let lm = null;
+self.onmessage = async e => {
+  const d = e.data;
+  if (d.type === 'init') {
+    try {
+      const src = await (await fetch(d.mp + '/vision_bundle.cjs')).text();
+      const module = { exports: {} };
+      (new Function('module', 'exports', src))(module, module.exports);
+      const { FilesetResolver, HandLandmarker } = module.exports;
+      const files = await FilesetResolver.forVisionTasks(d.mp + '/wasm');
+      for (const url of d.models) {
+        try { lm = await HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: url, delegate: 'CPU' }, runningMode: 'VIDEO', numHands: 1 }); break; } catch (x) {}
+      }
+      postMessage({ type: lm ? 'ready' : 'fail' });
+    } catch (x) { postMessage({ type: 'fail' }); }
+  } else if (d.type === 'frame') {
+    let res = null;
+    try { res = lm.detectForVideo(d.bmp, d.ts); } catch (x) {}
+    d.bmp.close();
+    postMessage({ type: 'result', lm: (res && res.landmarks && res.landmarks[0]) || null });
+  }
+};`;
+let worker = null, ready = false, busy = false, gOn = false, lastSeen = 0, lastSend = 0;
 gcv.width = 160; gcv.height = 120;
+
+function startWorker() {
+  return new Promise(res => {
+    worker = new Worker(URL.createObjectURL(new Blob([W_SRC], { type: 'text/javascript' })));
+    worker.onmessage = e => {
+      const d = e.data;
+      if (d.type === 'ready') { ready = true; res(true); }
+      else if (d.type === 'fail') res(false);
+      else if (d.type === 'result') { busy = false; onHand(d.lm); }
+    };
+    worker.onerror = () => res(false);
+    worker.postMessage({ type: 'init', mp: MP, models: MODELS });
+  });
+}
 
 gbtn.addEventListener('click', async () => {
   if (gOn || !gpanel.hidden) { stopCam(); return; }
@@ -533,40 +642,41 @@ gbtn.addEventListener('click', async () => {
     return;
   }
   gOn = true; gbtn.textContent = '关闭手势';
-  if (!landmarker) {
+  if (!ready) {
     gstat.textContent = '正在加载手势模型…';
-    try {
-      const { FilesetResolver, HandLandmarker } = await import(MP + '/vision_bundle.mjs');
-      const files = await FilesetResolver.forVisionTasks(MP + '/wasm');
-      for (const url of MODELS) {
-        for (const delegate of ['GPU', 'CPU']) {
-          try { landmarker = await HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: url, delegate }, runningMode: 'VIDEO', numHands: 1 }); break; } catch (e) {}
-        }
-        if (landmarker) break;
-      }
-    } catch (e) {}
-    if (!landmarker) { gstat.textContent = '手势模型加载失败，请检查网络'; gOn = false; if (cam.srcObject) cam.srcObject.getTracks().forEach(t => t.stop()); return; }
+    if (!worker && !(await startWorker())) {
+      worker = null;
+      gstat.textContent = '手势模型加载失败，请检查网络';
+      return;
+    }
   }
   if (!gOn) return;
   gstat.textContent = '张开手放大 · 捏合缩小';
-  requestAnimationFrame(detect);
+  requestAnimationFrame(sendFrame);
 });
 
+// 每 70ms 送一帧给后台线程；上一帧还没算完就跳过，绝不排队
+async function sendFrame(now) {
+  if (!gOn) return;
+  requestAnimationFrame(sendFrame);
+  if (!ready || busy || now - lastSend < 70 || cam.readyState < 2) return;
+  lastSend = now; busy = true;
+  try {
+    const bmp = await createImageBitmap(cam);
+    worker.postMessage({ type: 'frame', bmp, ts: now }, [bmp]);
+  } catch (e) { busy = false; }
+}
+
 function stopCam() {
-  gOn = false; gesture = 'none';
+  gOn = false; gesture = 'none'; busy = false;
   if (cam.srcObject) cam.srcObject.getTracks().forEach(t => t.stop());
   cam.srcObject = null;
   gpanel.hidden = true; gbtn.textContent = '开启手势';
 }
 
-function detect(now) {
-  if (!gOn || !landmarker) return;
-  requestAnimationFrame(detect);
-  if (now - lastDet < 60 || cam.readyState < 2 || cam.currentTime === lastVT) return;
-  lastDet = now; lastVT = cam.currentTime;
-  let res;
-  try { res = landmarker.detectForVideo(cam, now); } catch (e) { return; }
-  const lm = res.landmarks && res.landmarks[0];
+function onHand(lm) {
+  if (!gOn) return;
+  const now = performance.now();
   gx.clearRect(0, 0, 160, 120);
   if (!lm) {
     gesture = 'none';
