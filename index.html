@@ -200,7 +200,10 @@ const clamp01 = x => x < 0 ? 0 : x > 1 ? 1 : x;
 const SEED = (location.search.match(/[?&]seed=(\d+)/) || [])[1];
 if (SEED !== undefined) { let s = +SEED >>> 0; Math.random = () => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const HIDE = ((location.search.match(/[?&]hide=([\w,]+)/) || [])[1] || '').split(',');
-const HP = HIDE.includes('p'), HV = HIDE.includes('v'), HR = HIDE.includes('r'), HO = HIDE.includes('o');
+const HP = HIDE.includes('p'), HV = HIDE.includes('v'), HR = HIDE.includes('r'), HO = HIDE.includes('o'), HB = HIDE.includes('b');
+const DBG = /[?&]fps/.test(location.search) ? document.body.appendChild(document.createElement('div')) : null;
+if (DBG) DBG.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9;font:11px/1.4 monospace;color:#cde;background:rgba(0,0,0,.5);padding:4px 7px;border-radius:4px;pointer-events:none';
+let fAcc = 0, fN = 0, fPrev = 0, SST = 'FALLING';
 const TILT = 0.2, TURNS = 6.5, BUILD_SEC = 11;
 
 const PAL = [[232,244,255],[232,244,255],[142,207,255],[190,225,255],[255,255,255],[142,207,255],[184,165,239],[242,212,154],[214,236,255]];
@@ -241,32 +244,43 @@ const bl1 = document.createElement('canvas'), b1 = bl1.getContext('2d'), bl2 = d
 let W, H, DPR, cx, groundY, horizonY, treeTop, treeH, treeR, flareMax, mobile;
 let forest = [], fws = [], fwT = 1.5, dust = [], bokeh = [], sand = [], orns = [], glints = [], sparks = [], snow = [], stars = [], heads = [], ripples = [], mtnB = [], mtnF = [], aur = [];
 
-// ---------- WebGL2 核心渲染：粒子 / 薄纱 / 光带在 GPU 上以 HDR 叠加，再做受控泛光与色调映射 ----------
-// 不可用（或 ?gl=0）时自动退回 Canvas 2D 版本，其他逻辑不变
+// ---------- WebGL2 核心渲染（V5）：真实透视相机 + 深度缓冲 + 分材质渲染通道 ----------
+// 通道顺序：① 装饰物（不透明部分写深度）② 装饰物半透明部分 ③ 能量云（透明混合，不写深度）
+//           ④ 星尘（加法，不写深度）⑤ 螺旋能量轨迹（加法）⑥ 选择性泛光 ⑦ 曝光 + ACES 色调映射合成
+// 任何一步失败（不支持、缓冲不完整、上下文丢失）都自动退回 Canvas 2D，网页照常运行
 const glc = document.getElementById('gl');
+const GL_OFF = /[?&]gl=0/.test(location.search);
+const BLOOM = /[?&]bloom=0/.test(location.search) ? 0 : 1;
+const EXPO = parseFloat((location.search.match(/[?&]exp=([\d.]+)/) || [])[1] || '1');
 function glInit() {
-  if (/[?&]gl=0/.test(location.search)) return null;
-  const gl = glc.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false });
-  if (!gl) return null;
-  const HDR = !!gl.getExtension('EXT_color_buffer_float');
+  if (GL_OFF) return null;
+  const gl = glc.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
+  if (!gl || gl.isContextLost()) return null;
   const SH = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
-  const PR = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, SH(gl.VERTEX_SHADER, vs)); gl.attachShader(p, SH(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+  const PR = (vs, fs) => { const p = gl.createProgram(), a = SH(gl.VERTEX_SHADER, vs), b = SH(gl.FRAGMENT_SHADER, fs);
+    gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); gl.deleteShader(a); gl.deleteShader(b);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     const U = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i); U[a.name] = gl.getUniformLocation(p, a.name); }
     return { p, U }; };
-  const VIEW = `uniform vec4 uView; uniform vec2 uRes;
-vec4 toClip(vec2 w) { vec2 s = w * uView.x + uView.yz; return vec4(s.x / uRes.x * 2. - 1., 1. - s.y / uRes.y * 2., 0., 1.); }`;
+  // 与 JS 的 proj() 完全一致：绕树心按俯角旋转 → 透视除法 → 屏幕世界坐标 → 缩放平移 → 裁剪空间；深度取相机空间的 z
+  const CAM = `uniform vec4 uView; uniform vec2 uRes; uniform vec4 uCam; uniform vec2 uTilt;
+vec4 P3(vec3 p, vec2 off, out float sc) {
+  float yc = p.y - uCam.w, y2 = yc * uTilt.x - p.z * uTilt.y, z2 = yc * uTilt.y + p.z * uTilt.x;
+  sc = uCam.z / (uCam.z + z2);
+  vec2 s = (vec2(uCam.x + p.x * sc, uCam.y + y2 * sc) + off) * uView.x + uView.yz;
+  return vec4(s.x / uRes.x * 2. - 1., 1. - s.y / uRes.y * 2., clamp(z2 / 4000. + .5, 0., 1.) * 2. - 1., 1.);
+}`;
   const NOISE = `float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
   return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
 float fbm(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 4; i++) { s += a * n2(p); p = p * 2.03 + vec2(1.7, 9.2); a *= .5; } return s; }`;
-  // 粒子：0 细密星尘 / 1 冰晶（清晰高亮核心 + 小十字闪）/ 2 星芒 / 3 柔光微粒
-  const P_PT = PR(`${VIEW}
-layout(location=0) in vec2 aPos; layout(location=1) in float aSize; layout(location=2) in vec4 aCol; layout(location=3) in float aType;
+  // 星尘：0 细密星尘 / 1 冰晶（清晰高亮核心 + 小十字闪）/ 2 星芒 / 3 柔光微粒
+  const P_PT = PR(`${CAM}
+layout(location=0) in vec3 aP; layout(location=1) in vec2 aOff; layout(location=2) in float aSize; layout(location=3) in vec4 aCol; layout(location=4) in float aType;
 uniform float uPS; out vec4 vCol; flat out int vType;
-void main() { gl_Position = toClip(aPos); gl_PointSize = max(1., aSize * uPS); vCol = aCol; vType = int(aType + .5); }`,
-`in vec4 vCol; flat in int vType; out vec4 o;
+void main() { float sc; gl_Position = P3(aP, aOff, sc); gl_PointSize = max(1., aSize * uPS); vCol = aCol; vType = int(aType + .5); }`,
+`in vec4 vCol; flat in int vType; uniform float uK; out vec4 o;
 void main() {
   vec2 p = gl_PointCoord * 2. - 1.; float r2 = dot(p, p), e;
   if (vType == 0) e = exp(-r2 * 9.);
@@ -277,45 +291,43 @@ void main() {
       + (exp(-abs(p.x - p.y) * 40.) + exp(-abs(p.x + p.y) * 40.)) * max(0., 1. - sqrt(r2)) * .25;
   else e = exp(-r2 * 6.) * .7 + exp(-r2 * 2.2) * .15;
   e *= vCol.a; if (e < .002) discard;
-  o = vec4(vCol.rgb * e, 0.);
+  o = vec4(vCol.rgb * e * uK, 0.);
 }`);
-  // 薄纱：连续插值的雾 + 流动光纹 + 褶皱暖光 + 菲涅尔边缘光；外缘被噪声侵蚀，化成细碎星尘
-  const P_VL = PR(`${VIEW}
-layout(location=0) in vec2 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aL; layout(location=3) in float aSeed;
+  // 能量云：不是布面，而是星尘聚成的星云——多尺度噪声密度、留出空洞、外缘消散成颗粒、带丝绸般的流向
+  const P_VL = PR(`${CAM}
+layout(location=0) in vec3 aP; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aL; layout(location=3) in float aSeed;
 out vec2 vUV; out vec4 vL; out float vSeed;
-void main() { gl_Position = toClip(aPos); vUV = aUV; vL = aL; vSeed = aSeed; }`,
+void main() { float sc; gl_Position = P3(aP, vec2(0.), sc); vUV = aUV; vL = aL; vSeed = aSeed; }`,
 `${NOISE}
 in vec2 vUV; in vec4 vL; in float vSeed; uniform float uTime, uK; out vec4 o;
 void main() {
   float u = vUV.x, v = vUV.y, t = uTime;
   float fres = vL.x, sheen = vL.y, front = vL.z, warm = vL.w;
-  float ends = smoothstep(0., .2, u) * smoothstep(1., .72, u);
-  float nE = fbm(vec2(u * 9. + vSeed, v * 3. - t * .05));
-  float edge = smoothstep(1.02, .5 + .32 * nE, v);
+  float ends = smoothstep(0., .22, u) * (1. - smoothstep(.7, 1., u));
+  float nE = fbm(vec2(u * 7. + vSeed, v * 3. - t * .05));
+  float edge = 1. - smoothstep(.42 + .38 * nE, 1., v);
   float inner = smoothstep(0., .3, v);
-  float w = fbm(vec2(u * 5. - t * .07 + vSeed, v * 1.6));
-  float streak = pow(.5 + .5 * sin((v * 11. + w * 5. + u * 2.) * 3.1416), 10.);
-  float flowL = pow(.5 + .5 * sin(u * 18. - t * 1.3 + vSeed * 7. + w * 3.), 6.);
-  float mist = .15 + .95 * fbm(vec2(u * 4. + t * .03 + vSeed * 2., v * 2.5 + t * .02));
-  float dens = mist * ends * edge * inner;
-  vec3 ice = vec3(.22, .5, 1.), lav = vec3(.55, .42, 1.), champ = vec3(1., .74, .42), moon = vec3(.8, .9, 1.);
-  vec3 base = mix(ice, mix(lav, champ, .4), warm * .55 + .2 * n2(vec2(u * 3., v * 2.) + vSeed));
-  vec3 col = base * dens * dens * (.08 + .12 * front)
-    + mix(moon, ice, .45) * streak * dens * (.07 + .13 * flowL) * (.35 + .65 * front)
-    + champ * sheen * dens * .7
-    + mix(moon, champ, .6 + .3 * warm) * fres * ends * edge * inner * .3 * (.25 + .75 * front);
-  vec2 g = vec2(u * 150., v * 18.), c = floor(g), f = fract(g) - .5;
-  float hs = h21(c + floor(vSeed * 13.));
-  float sp = step(.955, hs) * smoothstep(.55, .98, v) * ends * (.45 + .55 * sin(t * (1. + hs * 3.) + hs * 40.));
-  sp *= exp(-dot(f, f) * 30.);
-  col += mix(moon, champ, step(.982, hs)) * sp * 1.1 * (.3 + .7 * front);
-  o = vec4(col * uK, 0.);
+  float d1 = fbm(vec2(u * 3. - t * .035 + vSeed, v * 2.2 + vSeed));
+  float d2 = fbm(vec2(u * 8.5 + vSeed * 3. - t * .08, v * 5.5));
+  float cloud = smoothstep(.38, .78, d1 * .62 + d2 * .48);
+  float dens = cloud * ends * edge * inner;
+  float flowL = pow(.5 + .5 * sin((v * 9. + d2 * 6. + u * 2.5 - t * .15) * 3.1416), 12.) * dens;
+  float g = n2(vec2(u * 46., v * 26.) + vSeed * 7.);
+  float grain = smoothstep(.8, .97, g) * (dens * 1.4 + .25 * ends * edge * inner);
+  vec3 ice = vec3(.24, .52, 1.), lav = vec3(.56, .44, 1.), champ = vec3(1., .74, .42), moon = vec3(.84, .92, 1.);
+  vec3 base = mix(ice, mix(lav, champ, .5), warm * .35 + .12 * d1);
+  vec3 col = base * dens * (.13 + .17 * front)
+    + mix(moon, ice, .35) * flowL * (.1 + .12 * front)
+    + moon * grain * (.35 + .5 * front)
+    + champ * sheen * dens * .5
+    + mix(moon, champ, .55 + .3 * warm) * fres * dens * .22 * (.3 + .7 * front);
+  o = vec4(col * uK, dens * .09);
 }`);
-  // 光带：纤细高亮核心 + 半透明流动外层 + 沿带流动的能量高光，局部宽度自然变化
-  const P_RB = PR(`${VIEW}
-layout(location=0) in vec2 aPos; layout(location=1) in vec4 aD;
+  // 螺旋能量轨迹：屏幕空间条带（CPU 给出深度），纤细亮芯 + 半透明流动外层 + 流动高光
+  const P_RB = PR(`uniform vec4 uView; uniform vec2 uRes;
+layout(location=0) in vec2 aPos; layout(location=1) in float aZ; layout(location=2) in vec4 aD;
 out vec4 vD;
-void main() { gl_Position = toClip(aPos); vD = aD; }`,
+void main() { vec2 s = aPos * uView.x + uView.yz; gl_Position = vec4(s.x / uRes.x * 2. - 1., 1. - s.y / uRes.y * 2., clamp(aZ / 4000. + .5, 0., 1.) * 2. - 1., 1.); vD = aD; }`,
 `in vec4 vD; uniform float uTime, uK; out vec4 o;
 void main() {
   float a = abs(vD.x), t = vD.y, b = vD.z, s = floor(vD.w + .01), fr = fract(vD.w + .01) * 1.25;
@@ -327,82 +339,122 @@ void main() {
   vec3 c = s < .5 ? mix(vec3(.72, .84, 1.), vec3(1., .96, .9), core) : s < 1.5 ? vec3(1., .76, .42) : vec3(.8, .88, 1.);
   o = vec4(c * e * uK, 0.);
 }`);
+  // 装饰物：预渲染贴图的公告板，带深度；uPass=0 只画不透明部分并写深度，uPass=1 只画半透明部分
+  const P_OR = PR(`${CAM}
+layout(location=0) in vec3 aP; layout(location=1) in vec2 aC; layout(location=2) in vec2 aOff; layout(location=3) in vec4 aQ;
+uniform vec2 uAt; out vec2 vUV; out float vA;
+void main() { float sc; vec4 c = P3(aP, aOff, sc); float ca = cos(aQ.y), sa = sin(aQ.y);
+  vec2 r = vec2(aC.x * ca - aC.y * sa, aC.x * sa + aC.y * ca) * aQ.x * uView.x;
+  c.xy += r / uRes * vec2(2., -2.); gl_Position = c;
+  vUV = (vec2(mod(aQ.z, uAt.x), floor(aQ.z / uAt.x)) + .5 + aC * .5) / uAt; vA = aQ.w; }`,
+`in vec2 vUV; in float vA; uniform sampler2D uT; uniform float uK, uPass; out vec4 o;
+void main() { vec4 t = texture(uT, vUV) * vA;
+  if (uPass < .5 ? t.a < .32 : (t.a >= .32 || t.a < .01)) discard;
+  o = vec4(t.rgb * uK, t.a); }`);
   const FSQ = `out vec2 vUV; void main() { vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); vUV = p * .5 + .5; gl_Position = vec4(p, 0., 1.); }`;
   const P_BR = PR(FSQ, `in vec2 vUV; uniform sampler2D uT; uniform vec2 uPx; out vec4 o;
 void main() { vec3 c = vec3(0.); for (int i = 0; i < 4; i++) c += texture(uT, vUV + uPx * vec2(i % 2 == 0 ? -1. : 1., i < 2 ? -1. : 1.)).rgb;
-  c *= .25; float l = max(c.r, max(c.g, c.b)); o = vec4(c * smoothstep(.3, 1.1, l), 1.); }`);
+  c *= .25; float l = max(c.r, max(c.g, c.b)); o = vec4(c * smoothstep(.5, 1.3, l), 1.); }`);   // 只有真正高亮的部分才产生泛光
   const P_BL = PR(FSQ, `in vec2 vUV; uniform sampler2D uT; uniform vec2 uDir; out vec4 o;
 void main() { vec3 c = texture(uT, vUV).rgb * .227;
   c += (texture(uT, vUV + uDir * 1.385).rgb + texture(uT, vUV - uDir * 1.385).rgb) * .316;
   c += (texture(uT, vUV + uDir * 3.231).rgb + texture(uT, vUV - uDir * 3.231).rgb) * .07; o = vec4(c, 1.); }`);
-  const P_CP = PR(FSQ, `in vec2 vUV; uniform sampler2D uS, uB1, uB2; uniform float uBloom, uSc; out vec4 o;
+  const P_CP = PR(FSQ, `in vec2 vUV; uniform sampler2D uS, uB1, uB2; uniform float uBloom, uSc, uExp; out vec4 o;
 void main() {
-  vec3 c = texture(uS, vUV).rgb * uSc + (texture(uB1, vUV).rgb * .6 + texture(uB2, vUV).rgb * .9) * uBloom * uSc;
-  c = c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14);   // ACES 色调映射：高光柔和收拢，不会刺眼过曝
-  c = clamp(c, 0., 1.); float a = max(c.r, max(c.g, c.b));
-  o = vec4(c, a);
+  vec4 s = texture(uS, vUV);
+  vec3 c = (s.rgb + (texture(uB1, vUV).rgb * .6 + texture(uB2, vUV).rgb * .9) * uBloom) * uSc * uExp;
+  c = c * (2.51 * c + .03) / (c * (2.43 * c + .59) + .14);   // ACES：高光柔和收拢，保留深蓝暗部
+  c = clamp(c, 0., 1.);
+  o = vec4(c, clamp(max(max(c.r, max(c.g, c.b)), s.a), 0., 1.));   // 预乘输出：不透明装饰物按其覆盖度遮住背景
 }`);
-  return { gl, HDR, P_PT, P_VL, P_RB, P_BR, P_BL, P_CP };
+  return { gl, P_PT, P_VL, P_RB, P_OR, P_BR, P_BL, P_CP };
 }
-const GLR = (() => { try { return glInit(); } catch (e) { console.error('WebGL 初始化失败，退回 Canvas 2D', e); return null; } })();
+let GLR = null;
+try { GLR = glInit(); } catch (e) { console.error('WebGL 初始化失败，退回 Canvas 2D', e); GLR = null; }
 
-// 每帧：begin → 薄纱 / 光带 / 粒子（加法叠加进 HDR 缓冲）→ end（两级泛光 + ACES 色调映射 → 屏幕）
-const GLX = GLR && (() => {
-  const { gl, HDR, P_PT, P_VL, P_RB, P_BR, P_BL, P_CP } = GLR, SCL = HDR ? 1 : .5;
-  const mkT = (w, h) => {
+// 每帧：begin → 收集 装饰物 / 能量云 / 光带 / 星尘 → end 按通道顺序绘制 → 泛光 → 合成
+function makeGLX(R) {
+  if (!R) return null;
+  const { gl, P_PT, P_VL, P_RB, P_OR, P_BR, P_BL, P_CP } = R;
+  let HDR = !!gl.getExtension('EXT_color_buffer_float'), SCL = HDR ? 1 : .5;
+  const mkT = (w, h, depth) => {
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texImage2D(gl.TEXTURE_2D, 0, HDR ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA, HDR ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
     for (const [p, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, p, v);
     const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-    return { t, f, w, h };
+    let d = null;
+    if (depth) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d); }
+    return { t, f, d, w, h, ok: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
   };
-  const free = o => { if (o) { gl.deleteTexture(o.t); gl.deleteFramebuffer(o.f); } };
+  const free = o => { if (o) { gl.deleteTexture(o.t); gl.deleteFramebuffer(o.f); if (o.d) gl.deleteRenderbuffer(o.d); } };
   let S = null, B = [];
+  function build(w, h) {   // 分辨率变化时释放旧资源并重建；浮点缓冲不完整则退到 8 位缓冲，仍失败就抛错交给降级
+    free(S); B.forEach(free); B = [];
+    S = mkT(w, h, true);
+    if (!S.ok && HDR) { free(S); HDR = false; SCL = .5; S = mkT(w, h, true); }
+    if (!S.ok) throw new Error('场景帧缓冲不完整');
+    const q = (k) => mkT(Math.max(1, w >> k), Math.max(1, h >> k), false);
+    B = [q(2), q(2), q(3), q(3)];
+    if (B.some(b => !b.ok)) throw new Error('泛光帧缓冲不完整');
+  }
   const EV = gl.createVertexArray();
-  // 顶点缓冲：layout 由 [位置, 大小, …] 依次描述
   const mkV = (lay, idx) => {
     const vao = gl.createVertexArray(), vb = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-    const st = lay.reduce((a, b) => a + b, 0) * 4; let off = 0;
-    lay.forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, st, off); off += n * 4; });
+    const F = lay.reduce((a, b) => a + b, 0); let off = 0;
+    lay.forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, F * 4, off); off += n * 4; });
     let ib = null; if (idx) { ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); }
-    gl.bindVertexArray(null); return { vao, vb, ib, F: lay.reduce((a, b) => a + b, 0) };
+    gl.bindVertexArray(null); return { vao, vb, ib, F };
   };
-  const PT = mkV([2, 1, 4, 1]), VL = mkV([2, 2, 4, 1], true), RB = mkV([2, 4], true);
-  let PD = new Float32Array(8 * 14000), np = 0;
-  let VD = new Float32Array(9 * 12000), VI = new Uint32Array(6 * 12000), RD = new Float32Array(6 * 6000), RI = new Uint32Array(6 * 3000);
-  const view = U => { gl.uniform4f(U.uView, zoom, ox, oy, 0); gl.uniform2f(U.uRes, W, H); };
+  const PT = mkV([3, 2, 1, 4, 1]), VL = mkV([3, 2, 4, 1], true), RB = mkV([2, 1, 4], true), OR = mkV([3, 2, 2, 4]);
+  const PD = new Float32Array(11 * 16000), VD = new Float32Array(10 * 12000), VI = new Uint32Array(6 * 12000);
+  const RD = new Float32Array(7 * 3200), RI = new Uint32Array(6 * 3200), OD = new Float32Array(11 * 6 * 80);
+  let np = 0, nv = 0, ni = 0, nr = 0, nri = 0, no = 0, tex = null, atlasFor = null, AT = [1, 1];
+  const cam = U => {
+    gl.uniform4f(U.uView, zoom, ox, oy, 0); gl.uniform2f(U.uRes, W, H);
+    if (U.uCam) { gl.uniform4f(U.uCam, cx, treeTop + treeH * .55, CAM_D, treeH * .55); gl.uniform2f(U.uTilt, CT, ST); }
+  };
   const tsec = () => time / 60;
-
   function begin() {
     const w = glc.width, h = glc.height;
-    if (!S || S.w !== w || S.h !== h) {
-      free(S); B.forEach(free);
-      S = mkT(w, h); B = [mkT(w >> 2, h >> 2), mkT(w >> 2, h >> 2), mkT(w >> 3, h >> 3), mkT(w >> 3, h >> 3)];
+    if (!S || S.w !== w || S.h !== h) build(w, h);
+    np = nv = ni = nr = nri = no = 0;
+  }
+  function pt(X, Y, Z, dx, dy, s, c, a, ty) {
+    if (np >= 16000) return;
+    const o = np++ * 11;
+    PD[o] = X; PD[o + 1] = Y; PD[o + 2] = Z; PD[o + 3] = dx; PD[o + 4] = dy; PD[o + 5] = s;
+    PD[o + 6] = c[0] / 255; PD[o + 7] = c[1] / 255; PD[o + 8] = c[2] / 255; PD[o + 9] = a; PD[o + 10] = ty;
+  }
+  // 装饰物：每个是一块公告板（两个三角形），中心在三维里做深度测试
+  function orn(X, Y, Z, dx, dy, half, ang, cell, a) {
+    if (no >= 80) return;
+    let o = no++ * 66;
+    for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+      OD[o] = X; OD[o + 1] = Y; OD[o + 2] = Z; OD[o + 3] = u; OD[o + 4] = v; OD[o + 5] = dx; OD[o + 6] = dy;
+      OD[o + 7] = half; OD[o + 8] = ang; OD[o + 9] = cell; OD[o + 10] = a; o += 11;
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, S.f); gl.viewport(0, 0, w, h);
-    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
-    np = 0;
   }
-  // 粒子：屏幕世界坐标、像素大小、颜色(0–255)、强度、类型
-  function pt(x, y, s, c, a, ty) {
-    if (np * 8 >= PD.length) return;
-    const o = np++ * 8;
-    PD[o] = x; PD[o + 1] = y; PD[o + 2] = s; PD[o + 3] = c[0] / 255; PD[o + 4] = c[1] / 255; PD[o + 5] = c[2] / 255; PD[o + 6] = a * SCL; PD[o + 7] = ty;
+  function atlas(list, make) {   // 装饰物列表变化时重新生成贴图集
+    if (atlasFor === list) return;
+    const A = make(); atlasFor = list; AT = [A.cols, A.rows];
+    if (!tex) tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, A.cv);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   }
-  // 薄纱网格：每片 (段数+1) × 列数 个顶点，顶点上算好菲涅尔、褶皱暖光、正背面，片元里平滑插值，不会有四边形接缝
-  const VX = -.0, VY = .2, VZ = -1, VN = Math.hypot(VX, VY, VZ);
-  const LX = -.45, LY = -.7, LZ = -.55;
-  let HXv, HYv, HZv; { const hx = LX / Math.hypot(LX, LY, LZ) + VX / VN, hy = LY / Math.hypot(LX, LY, LZ) + VY / VN, hz = LZ / Math.hypot(LX, LY, LZ) + VZ / VN, hn = Math.hypot(hx, hy, hz); HXv = hx / hn; HYv = hy / hn; HZv = hz / hn; }
+  // 能量云网格：顶点给出已自转的三维坐标，GPU 负责相机投影和深度；菲涅尔、褶皱暖光、正背面在顶点上算好
+  const VX = 0, VY = .2, VZ = -1, VN = Math.hypot(VX, VY, VZ);
+  const hv = [-.45 / 1.0012 + VX / VN, -.7 / 1.0012 + VY / VN, -.55 / 1.0012 + VZ / VN], hn = Math.hypot(...hv), HX = hv[0] / hn, HY = hv[1] / hn, HZ = hv[2] / hn;
   function veilMesh(born, k) {
     if (HV || k < .01) return;
     const cr = Math.cos(rot), sr = Math.sin(rot), VS = mobile ? [0, .17, .34, .5, .66, .8, .92, 1] : [0, .1, .2, .31, .42, .53, .64, .74, .83, .91, 1];
     const C = VS.length;
-    let nv = 0, ni = 0;
     for (let vi = 0; vi < veils.length; vi++) {
       const V = veils[vi], N = V.seg, R = N + 1, T = new Float32Array(R * C * 3), ok = [];
-      if (nv + R * C > VD.length / 9) break;
+      if (nv + R * C > 12000) break;
       for (let i = 0; i < R; i++) {
         const u = i / N, d = born(V.t0 + V.len * u), un = d > 0 ? 1 - Math.pow(1 - d, 2.5) : 0;
         ok.push(d > 0);
@@ -415,16 +467,13 @@ const GLX = GLR && (() => {
       const base = nv;
       for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
         const o = (i * C + j) * 3, X = T[o], Y = T[o + 1], Z = T[o + 2];
-        const a = (Math.min(R - 1, i + 1) * C + j) * 3, b = (Math.max(0, i - 1) * C + j) * 3;
-        const c = (i * C + Math.min(C - 1, j + 1)) * 3, e = (i * C + Math.max(0, j - 1)) * 3;
+        const a = (Math.min(R - 1, i + 1) * C + j) * 3, b = (Math.max(0, i - 1) * C + j) * 3, c = (i * C + Math.min(C - 1, j + 1)) * 3, e = (i * C + Math.max(0, j - 1)) * 3;
         const ux = T[a] - T[b], uy = T[a + 1] - T[b + 1], uz = T[a + 2] - T[b + 2], vx = T[c] - T[e], vy = T[c + 1] - T[e + 1], vz = T[c + 2] - T[e + 2];
         let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-        const ndv = Math.abs(nx * VX + ny * VY + nz * VZ) / VN, fres = (1 - ndv) * (1 - ndv);
-        const sheen = Math.pow(Math.abs(nx * HXv + ny * HYv + nz * HZv), 22) * .9;
-        const fz = -Z / (Math.hypot(X, Z) + 1e-3), fr = clamp01(.5 + .7 * fz);
-        const [sx, sy] = proj(X, Y, Z), q = nv * 9;
-        VD[q] = sx; VD[q + 1] = sy; VD[q + 2] = i / N; VD[q + 3] = VS[j];
-        VD[q + 4] = fres; VD[q + 5] = sheen; VD[q + 6] = fr; VD[q + 7] = V.cool ? 0 : 1; VD[q + 8] = V.ph;
+        const ndv = Math.abs(nx * VX + ny * VY + nz * VZ) / VN, fz = -Z / (Math.hypot(X, Z) + 1e-3), q = nv * 10;
+        VD[q] = X; VD[q + 1] = Y; VD[q + 2] = Z; VD[q + 3] = i / N; VD[q + 4] = VS[j];
+        VD[q + 5] = (1 - ndv) * (1 - ndv); VD[q + 6] = Math.pow(Math.abs(nx * HX + ny * HY + nz * HZ), 22) * .9;
+        VD[q + 7] = clamp01(.5 + .7 * fz); VD[q + 8] = V.cool ? 0 : 1; VD[q + 9] = V.ph;
         nv++;
       }
       for (let i = 1; i < R; i++) {
@@ -435,19 +484,11 @@ const GLX = GLR && (() => {
         }
       }
     }
-    if (!ni) return;
-    gl.useProgram(P_VL.p); view(P_VL.U); gl.uniform1f(P_VL.U.uTime, tsec()); gl.uniform1f(P_VL.U.uK, k * SCL);
-    gl.bindVertexArray(VL.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, VL.vb); gl.bufferData(gl.ARRAY_BUFFER, VD.subarray(0, nv * 9), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, VL.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, VI.subarray(0, ni), gl.DYNAMIC_DRAW);
-    gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0);
-    gl.bindVertexArray(null);
   }
-  // 光带：银色主带 + 两条反相交织的金色副带 + 一条银色发丝；宽度随位置自然起伏，靠近星星的一段最活跃
+  // 光带：银色主带 + 两条反相交织的金色副带 + 银色发丝；屏幕空间条带，深度取自相机空间
   function ribbon(t0, k) {
     if (HR || t0 >= 1 || k < .01) return;
     const active = prog < 1, N = mobile ? 260 : 380, cr = Math.cos(rot), sr = Math.sin(rot), wz = 1 / Math.sqrt(zoom);
-    let nv = 0, ni = 0;
     for (let s = 0; s < 4; s++) {
       const HW = [7, 3.6, 3.6, 2.2][s], pts = [];
       for (let i = 0; i <= N; i++) {
@@ -456,43 +497,57 @@ const GLX = GLR && (() => {
         else if (s === 3) { const rr = 1 + .022 * Math.sin(t * 113 + 1 - time * .01); x *= rr; z *= rr; y += Math.sin(t * 87) * treeH * .004; }
         else y += Math.sin(t * 50 + time * .02) * 1.2;
         const X = x * cr - z * sr, Z = x * sr + z * cr, [sx, sy] = proj(X, y, Z);
-        pts.push([sx, sy, t, Z]);
+        pts.push([sx, sy, t, Z, PZ]);
       }
-      const base = nv;
+      const base = nr;
       for (let i = 0; i < pts.length; i++) {
-        const [sx, sy, t, Z] = pts[i], A = pts[Math.max(0, i - 1)], Bp = pts[Math.min(pts.length - 1, i + 1)];
+        const [sx, sy, t, Z, pz] = pts[i], A = pts[Math.max(0, i - 1)], Bp = pts[Math.min(pts.length - 1, i + 1)];
         let dx = Bp[0] - A[0], dy = Bp[1] - A[1]; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
         const near = active ? Math.exp(-(t - t0) / .09) : 0;
-        const b = (active ? .45 + 1.5 * near : .62 + .16 * Math.sin(t * 9 - time * .02)) * Math.min(1, (t - t0) * 80 + .15) * (s ? .75 : 1);
+        const b = (active ? .45 + 1.5 * near : .62 + .16 * Math.sin(t * 9 - time * .02)) * Math.min(1, (t - t0) * 80 + .15) * (s ? .75 : 1) * k;
         const hw = HW * wz * (.7 + .3 * Math.sin(t * 23 + s * 2 + time * .012)) * (1 + .8 * near) * Math.min(1, (1 - t) * 25 + .3);
-        const fr = Z < 0 ? 1 : 0;
         for (const sg of [-1, 1]) {
-          if (nv * 6 >= RD.length) break;
-          const q = nv++ * 6; RD[q] = sx - dy * hw * sg; RD[q + 1] = sy + dx * hw * sg; RD[q + 2] = sg; RD[q + 3] = t; RD[q + 4] = b; RD[q + 5] = s + fr * .8;
+          const q = nr++ * 7; RD[q] = sx - dy * hw * sg; RD[q + 1] = sy + dx * hw * sg; RD[q + 2] = pz; RD[q + 3] = sg; RD[q + 4] = t; RD[q + 5] = b; RD[q + 6] = s + (Z < 0 ? .8 : 0);
         }
-        if (i > 0) { const a = base + (i - 1) * 2; RI[ni++] = a; RI[ni++] = a + 1; RI[ni++] = a + 2; RI[ni++] = a + 1; RI[ni++] = a + 3; RI[ni++] = a + 2; }
+        if (i > 0) { const a = base + (i - 1) * 2; RI[nri++] = a; RI[nri++] = a + 1; RI[nri++] = a + 2; RI[nri++] = a + 1; RI[nri++] = a + 3; RI[nri++] = a + 2; }
       }
     }
-    gl.useProgram(P_RB.p); view(P_RB.U); gl.uniform1f(P_RB.U.uTime, tsec()); gl.uniform1f(P_RB.U.uK, k * SCL);
-    gl.bindVertexArray(RB.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, RB.vb); gl.bufferData(gl.ARRAY_BUFFER, RD.subarray(0, nv * 6), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, RB.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, RI.subarray(0, ni), gl.DYNAMIC_DRAW);
-    gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0);
-    gl.bindVertexArray(null);
   }
+  const up = (V, data, n, idx, ni) => {
+    gl.bindVertexArray(V.vao); gl.bindBuffer(gl.ARRAY_BUFFER, V.vb); gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, n * V.F), gl.DYNAMIC_DRAW);
+    if (idx) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, V.ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx.subarray(0, ni), gl.DYNAMIC_DRAW); }
+  };
   const pass = (P, dst, texs, set) => {
     gl.useProgram(P.p); gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.f : null);
     gl.viewport(0, 0, dst ? dst.w : glc.width, dst ? dst.h : glc.height);
     texs.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); });
     set(P.U); gl.bindVertexArray(EV); gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
-  function end(bloom) {
-    if (np) {
-      gl.useProgram(P_PT.p); view(P_PT.U); gl.uniform1f(P_PT.U.uPS, zoom * DPR);
-      gl.bindVertexArray(PT.vao); gl.bindBuffer(gl.ARRAY_BUFFER, PT.vb); gl.bufferData(gl.ARRAY_BUFFER, PD.subarray(0, np * 8), gl.DYNAMIC_DRAW);
-      gl.drawArrays(gl.POINTS, 0, np); gl.bindVertexArray(null);
+  function end(bloom, k) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, S.f); gl.viewport(0, 0, S.w, S.h);
+    gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.enable(gl.BLEND);
+    // ①② 装饰物：先画不透明部分并写深度，再画半透明部分
+    if (no && tex) {
+      gl.useProgram(P_OR.p); cam(P_OR.U); gl.uniform2f(P_OR.U.uAt, AT[0], AT[1]); gl.uniform1f(P_OR.U.uK, SCL);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(P_OR.U.uT, 0);
+      up(OR, OD, no * 6); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(P_OR.U.uPass, 0); gl.drawArrays(gl.TRIANGLES, 0, no * 6);
+      gl.depthMask(false); gl.uniform1f(P_OR.U.uPass, 1); gl.drawArrays(gl.TRIANGLES, 0, no * 6);
     }
-    gl.disable(gl.BLEND);
+    gl.depthMask(false);
+    // ③ 能量云：预乘透明混合，不写深度
+    if (ni) {
+      gl.useProgram(P_VL.p); cam(P_VL.U); gl.uniform1f(P_VL.U.uTime, tsec()); gl.uniform1f(P_VL.U.uK, k * SCL);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); up(VL, VD, nv, VI, ni); gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0);
+    }
+    gl.blendFunc(gl.ONE, gl.ONE);
+    // ④ 星尘：加法
+    if (np) { gl.useProgram(P_PT.p); cam(P_PT.U); gl.uniform1f(P_PT.U.uPS, zoom * DPR); gl.uniform1f(P_PT.U.uK, SCL); up(PT, PD, np); gl.drawArrays(gl.POINTS, 0, np); }
+    // ⑤ 螺旋能量轨迹：加法
+    if (nri) { gl.useProgram(P_RB.p); cam(P_RB.U); gl.uniform1f(P_RB.U.uTime, tsec()); gl.uniform1f(P_RB.U.uK, SCL); up(RB, RD, nr, RI, nri); gl.drawElements(gl.TRIANGLES, nri, gl.UNSIGNED_INT, 0); }
+    gl.bindVertexArray(null); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
+    // ⑥ 选择性泛光
     pass(P_BR, B[0], [S.t], U => { gl.uniform1i(U.uT, 0); gl.uniform2f(U.uPx, 1 / S.w, 1 / S.h); });
     const blur = (a, b) => {
       pass(P_BL, b, [a.t], U => { gl.uniform1i(U.uT, 0); gl.uniform2f(U.uDir, 1 / a.w, 0); });
@@ -501,10 +556,20 @@ const GLX = GLR && (() => {
     blur(B[0], B[1]);
     pass(P_BL, B[2], [B[0].t], U => { gl.uniform1i(U.uT, 0); gl.uniform2f(U.uDir, .5 / B[0].w, 0); });
     blur(B[2], B[3]); blur(B[2], B[3]);
-    pass(P_CP, null, [S.t, B[0].t, B[2].t], U => { gl.uniform1i(U.uS, 0); gl.uniform1i(U.uB1, 1); gl.uniform1i(U.uB2, 2); gl.uniform1f(U.uBloom, bloom); gl.uniform1f(U.uSc, 1 / SCL); });
+    // ⑦ 曝光 + 色调映射 → 屏幕
+    pass(P_CP, null, [S.t, B[0].t, B[2].t], U => { gl.uniform1i(U.uS, 0); gl.uniform1i(U.uB1, 1); gl.uniform1i(U.uB2, 2);
+      gl.uniform1f(U.uBloom, bloom * BLOOM); gl.uniform1f(U.uSc, 1 / SCL); gl.uniform1f(U.uExp, EXPO); });
   }
-  return { begin, pt, veilMesh, ribbon, end };
-})();
+  return { begin, pt, orn, atlas, veilMesh, ribbon, end, get hdr() { return HDR; } };
+}
+let GLX = null;
+try { GLX = makeGLX(GLR); } catch (e) { console.error('WebGL 初始化失败，退回 Canvas 2D', e); GLX = null; }
+if (!GLX) glc.style.display = 'none';
+const glFail = e => { console.error('WebGL 渲染出错，切换到 Canvas 2D', e); GLX = null; glc.style.display = 'none'; };
+glc.addEventListener('webglcontextlost', e => { e.preventDefault(); GLX = null; glc.style.display = 'none'; });
+glc.addEventListener('webglcontextrestored', () => {
+  try { GLR = glInit(); GLX = makeGLX(GLR); if (GLX) glc.style.display = ''; } catch (e) { glFail(e); }
+});
 
 
 function resize() {
@@ -546,12 +611,17 @@ function scene() {
   orns = [];
   const OC = [ICE, [232,244,255], LAV, CHAMP];
   const OT = ['crystal', 'pearl', 'hstar', 'flake', 'bell', 'pendant', 'pearl', 'gem', 'crystal', 'flake', 'bow', 'pendant', 'mstar', 'pearl'];
-  for (let i = 0, N = mobile ? 34 : 52; i < N; i++) {
+  const BANDS = [[.14, .32, mobile ? 6 : 9, 0], [.32, .64, mobile ? 15 : 22, .6], [.64, .95, mobile ? 13 : 21, .3]];
+  let i = 0;
+  for (const [b0, b1, N, bigP] of BANDS) for (let n = 0, tries = 0; n < N && tries < 500; tries++) {
     const type = OT[i % OT.length], big = type === 'crystal' || type === 'bell' || type === 'hstar';
-    // 三档尺寸：大件是视觉焦点（水晶球 / 金铃 / 镂空星），中件点缀，小件填充层次
-    const tier = big && Math.random() < .55 ? 1.6 : type !== 'pearl' && Math.random() < .4 ? 1.15 : .8;
-    orns.push({ type, tier, t: rnd(tier > 1.5 ? .3 : .13, .95), a: rnd(0, TAU), kr: rnd(.62, .96), sz: { bell: 1.05, pearl: .8, gem: .7, mstar: .85, bow: 1.1 }[type] ?? 1,
+    // 三档尺寸：中段的大件是视觉焦点（水晶球 / 金铃 / 镂空星），树顶只放小件
+    const tier = big && Math.random() < bigP ? 1.6 : type !== 'pearl' && Math.random() < .4 ? 1.15 : .8;
+    const t = rnd(b0, b1), a = rnd(0, TAU), kr = rnd(.7, .97), r = radiusAt(t, a) * kr, x = Math.cos(a) * r, y = t * treeH, z = Math.sin(a) * r;
+    if (orns.some(q => Math.hypot(q.x - x, q.y - y, q.z - z) < treeR * (.07 + .05 * (q.tier + tier)))) continue;   // 最小间距
+    orns.push({ type, tier, t, a, kr, x, y, z, sz: { bell: 1.05, pearl: .8, gem: .7, mstar: .85, bow: 1.1 }[type] ?? 1,
       c: type === 'bell' || type === 'mstar' || type === 'hstar' ? CHAMP : type === 'pearl' ? [236,240,250] : type === 'bow' ? (Math.random() < .5 ? LAV : [255,214,170]) : OC[i % OC.length], ph: rnd(0, TAU) });
+    i++; n++;
   }
   // 金色微光串灯：另一条螺距不同的螺旋，和光带交叉；每 6 颗一段自然下垂
   garland = [];
@@ -594,7 +664,7 @@ function newSand(init) {
   const a = role < 2 && Math.random() < .6 ? Math.floor(Math.random() * 6) * TAU / 6 + t * 7 + gss() * .32 : rnd(0, TAU);
   const k = [rnd(.88, 1.04), .25 + .6 * Math.pow(Math.random(), .7), rnd(.55, 1), rnd(1.05, 1.35), rnd(.45, 1), rnd(.75, 1)][role];
   // 一部分粒子附着在薄纱和枝叶上，沿着光绸缓缓流动（出生高度固定）
-  const onV = init && veils.length && Math.random() < [.45, .5, .4, 0, .25, 0][role];
+  const onV = init && veils.length && Math.random() < [.6, .62, .45, 0, .3, 0][role];
   if (onV) {
     const vl = role === 1 ? Math.floor(Math.random() * Math.min(veils.length, branches.length)) : Math.floor(Math.random() * veils.length), V = veils[vl], u = Math.random();
     var VA = { vl, u, vv: role === 1 ? rnd(0, .6) : Math.pow(Math.random(), .6), vk: role === 1 ? rnd(.6, .95) : rnd(.97, 1.03), vs: rnd(.0005, .0013), bt: V.t0 + V.len * u };
@@ -649,9 +719,12 @@ function radiusAt(t, a = 0) {
   const r0 = FORM[i0 * FAN + j0] * (1 - fa) + FORM[i0 * FAN + j1] * fa, r1 = FORM[i1 * FAN + j0] * (1 - fa) + FORM[i1 * FAN + j1] * fa;
   return treeR * (r0 + (r1 - r0) * ft) * breath;
 }
-function proj(x, y, z) {
-  const sc = 1400 / (1400 + z);
-  return [cx + x * sc, treeTop + y - z * TILT, sc];
+const CAM_D = 1400, CT = Math.cos(Math.atan(TILT)), ST = Math.sin(Math.atan(TILT));
+let PZ = 0;
+function proj(x, y, z) {   // 透视相机：与 GPU 顶点着色器里的 P3() 完全一致
+  const yc = y - treeH * .55, y2 = yc * CT - z * ST, z2 = yc * ST + z * CT, sc = CAM_D / (CAM_D + z2);
+  PZ = z2;
+  return [cx + x * sc, treeTop + treeH * .55 + y2 * sc, sc];
 }
 // 星星的螺旋路径（树的本地坐标，不含自转）：螺距不均匀、半径缓慢起伏、带一点自然摆动
 const pathA = t => TAU * TURNS * (t + .035 * Math.sin(t * 9.3 + .6));
@@ -721,12 +794,14 @@ function mkRipple(r, sp) {
   for (let i = 0, N = mobile ? 110 : 170; i < N; i++) pts.push([rnd(0, TAU), rnd(.3, 1)]);
   ripples.push({ r, sp, life: 1, pts });
 }
-function replay() { crownT = -1; crownBurst = false; vortex = []; pulses = []; introT = 0; landed = false; ftrail = []; flash = 0; starPrev = null; starVX = starVY = 0; zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
+function replay() { crownT = -1; crownBurst = false; vortex = []; pulses = []; introT = 0; landed = false; ftrail = []; wake = []; flash = 0; starPrev = null; starVX = starVY = 0; zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
 
 const SKIP_INTRO = /[?&]skip/.test(location.search);   // 网址加 ?skip 可跳过开场，直接看成品
 function frame(now) {
-  const dt = lastT ? Math.min(now - lastT, 50) : 16.7; lastT = now;
-  const m = dt / 16.7, T = now / 1000;
+  if (DBG) { if (fPrev) { fAcc += now - fPrev; fN++; } fPrev = now;
+    if (fN >= 30) { DBG.textContent = `${(fAcc / fN).toFixed(1)} ms/帧 · ${(1000 * fN / fAcc).toFixed(0)} fps · ${GLX ? 'WebGL2 ' + (GLX.hdr ? 'HDR' : '8bit') : 'Canvas 2D'} · ${SST}`; fAcc = fN = 0; } }
+  const dt = FREEZE ? 0 : lastT ? Math.min(now - lastT, 50) : 16.7; lastT = now;
+  const m = dt / 16.7, T = FREEZE ? 0 : now / 1000;
   time += m;
   if (!drag) rotV += (0.004 - rotV) * 0.02 * m;
   if ((prog > 0 && !FREEZE) || drag) rot += rotV * m;   // 星星落地停顿时不转，落点保持稳定；?freeze 时也不转，便于复现画面
@@ -742,7 +817,7 @@ function frame(now) {
   breath = 1 + .012 * Math.sin(time * .012);
   if (!FREEZE) introT += dt / 1000;
   if (JUMP >= 0) {
-    introT = JUMP; JUMP = -1; landed = introT > FALL_SEC; if (landed) { landX = cx; landY = groundY; }
+    introT = JUMP; JUMP = -1; wakeWarm = true; landed = introT > FALL_SEC; if (landed) { landX = cx; landY = groundY; }
     prog = clamp01((introT - FALL_SEC - LAND_PAUSE) / BUILD_SEC);
     crownT = prog >= 1 ? introT - FALL_SEC - LAND_PAUSE - BUILD_SEC : -1;
   }
@@ -751,11 +826,12 @@ function frame(now) {
   if (prog < 1 && !FREEZE && introT > FALL_SEC + LAND_PAUSE) { prog = Math.min(1, prog + dt / 1000 / BUILD_SEC); if (prog === 1) { crownT = 0; SFX.chime(true); } }
   const front = 1.04 - ease(prog) * 1.14;
   const flow = clamp01((prog - .85) / .15);
+  SST = introT < FALL_SEC ? 'FALLING' : introT < FALL_SEC + .4 ? 'IMPACT' : prog <= 0 ? 'CHARGING' : prog < 1 ? 'ASCENDING' : crownT < 2.6 ? 'CROWN' : 'IDLE';
 
   // ---------- 前景：树 ----------
   setScreen(ctx);
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = `rgba(0,0,0,${Math.min(1, .5 * m).toFixed(3)})`;
+  ctx.fillStyle = `rgba(0,0,0,${Math.min(1, FREEZE ? 1 : .5 * m).toFixed(3)})`;
   ctx.fillRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter';
   drawFireworks(dt, m);
@@ -781,11 +857,11 @@ function frame(now) {
   const wave2 = crownT > 4.5 ? ((crownT - 4.5) % 7) / 2.4 : -1;   // 星冠之后，星星每隔几秒再向树体输送一道柔和能量
   const waveB = tt => (waveT < 0 || waveT > 1.3 ? 0 : Math.exp(-Math.pow((tt - waveT) / .05, 2))) + (wave2 < 0 || wave2 > 1.2 ? 0 : .35 * Math.exp(-Math.pow((tt - wave2) / .07, 2)));
   const unS = 1 - scat;
-  if (GLX) {   // GPU 渲染：薄纱和光带直接进 HDR 缓冲
+  if (GLX) try {   // GPU 渲染：先收集几何，end() 里按通道顺序绘制
     GLX.begin(); GLX.veilMesh(born, unS);
     const t0 = prog < 1 ? tS : 0;
     if (!HR && t0 < 1 && scat < .99) { GLX.ribbon(t0, unS); shedDust(t0); }
-  }
+  } catch (e) { glFail(e); }
   const VG = !GLX && unS > .01 && !HV ? veilGeo(born) : null;
   const TR = GLX ? null : trailGeo(prog < 1 ? tS : 0);
 
@@ -842,11 +918,21 @@ function frame(now) {
         s *= 1 + q * .5;
       }
     }
-    if (GLX) GLX.pt(PX, PY, s * GPS[p.gt], p.c, al * GPI[p.gt] * p.gb, p.gt);
+    if (GLX) GLX.pt(X, y3, Z, PX - sx, PY - sy, s * GPS[p.gt], p.c, al * GPI[p.gt] * p.gb, p.gt);
     else { ctx.globalAlpha = al > 1 ? 1 : al; ctx.drawImage(p.spr, PX - s / 2, PY - s / 2, s, s); }
   }
-  if (GLX) GLX.end(.55);
 
+  if (SST === 'ASCENDING' && scat < .5) {
+    if (wakeWarm) { wakeWarm = false; for (let k = 90; k > 0; k--) { for (let j = 0; j < 9; j++) wake.push(newWake(Math.min(1, tS + k * .0016))); stepWake(1); } }   // ?t 跳转时补出已有的尾迹
+    for (let n = (mobile ? 7 : 12) * m; n > 0; n--) if (n >= 1 || Math.random() < n) wake.push(newWake(tS));
+  }
+  stepWake(m);
+  for (const w of HP ? [] : wake) {
+    const [X, Z] = toW(w.x, w.z), al = Math.pow(w.life, 1.4) * unS;
+    if (GLX) GLX.pt(X, w.y, Z, 0, 0, w.s * 3.4, w.c, al * 1.15, w.ty);
+    else { const [sx, sy] = proj(X, w.y, Z); ctx.globalAlpha = al; ctx.drawImage(dotSpr(w.c), sx - w.s, sy - w.s, w.s * 2, w.s * 2); }
+  }
+  ctx.globalAlpha = 1;
   // ④ 正面的薄纱与轨迹
   if (VG) drawVeils(VG, true, unS);
   if (TR) drawTrail(TR, true, unS);
@@ -897,11 +983,12 @@ function frame(now) {
     const r = radiusAt(o.t, o.a) * o.kr, [X, Z] = toW(Math.cos(o.a) * r, Math.sin(o.a) * r);
     return { o, X, y: o.t * treeH, Z };
   }).sort((u, v) => v.Z - u.Z);
+  if (GLX && !HO) try { GLX.atlas(orns, buildOrnAtlas); } catch (e) { glFail(e); }
   for (const { o, X, y, Z } of HO ? [] : ol) {
     const d = born(o.t - .03);
     if (d <= 0) continue;
     const e = 1 - Math.pow(1 - d, 3);
-    let [sx, sy, sc] = proj(X, y, Z);
+    let [sx, sy, sc] = proj(X, y, Z); const sx0 = sx, sy0 = sy;
     sx += Math.sin(time * .015 + o.ph) * 1.2 * sc; sy += Math.sin(time * .021 + o.ph) * 1.8 * sc;   // 轻轻摆动
     if (scat > 0) {
       if (o.ex === undefined) scatVec(o, sx, sy);
@@ -909,17 +996,22 @@ function frame(now) {
     }
     const lit = prog < 1 || waveT < 0 ? .5 : waveT > 1.3 ? 1 : .5 + .5 * clamp01((waveT - o.t) * 8);
     const flashK = lit > .5 && lit < 1 ? Math.sin((lit - .5) / .5 * Math.PI) : 0;
-    const back = Z > 0 ? .28 : 1;
+    const back = Z > 0 ? (GLX ? .55 : .28) : 1;
     const s = treeH * .015 * o.sz * o.tier * sc * e;
     if (d < 1) for (let k = 0; k < 6; k++) {   // 凝结：几颗光粒绕着旋转并收拢成形
       const an = o.ph + k * TAU / 6 + (1 - e) * 4, rr = (1 - e) * treeH * .05 * sc;
       ctx.globalAlpha = d * back;
       ctx.drawImage(dotSpr([232,244,255]), sx + Math.cos(an) * rr - 2, sy + Math.sin(an) * rr - 2, 4, 4);
     }
-    ctx.globalAlpha = back * e * e * (.55 + .45 * lit) * unS + scat * .6;
-    drawOrn(o, sx, sy, s, lit, flashK);
+    const oa = Math.min(1, back * e * e * (.55 + .45 * lit) * unS + scat * .6);
+    if (GLX) {
+      const ang = o.type === 'hstar' ? Math.sin(time * .01 + o.ph) * .3 : o.type === 'bow' ? Math.sin(time * .01 + o.ph) * .15 : o.type === 'flake' ? time * .008 : 0;
+      GLX.orn(X, y, Z, sx - sx0, sy - sy0, s * 3.5, ang, o.cell, oa);
+      GLX.pt(X, y, Z, sx - sx0, sy - sy0, s * 7, o.c, (.28 * lit + flashK * .9) * oa, 3);   // 柔光：加法叠加在星尘通道
+    } else { ctx.globalAlpha = oa; drawOrn(o, sx, sy, s, lit, flashK); }
   }
   ctx.globalAlpha = 1;
+  if (GLX) try { GLX.end(.55, unS); } catch (e) { glFail(e); }
   drawGifts();
 
   for (let i = dust.length - 1; i >= 0; i--) {
@@ -1041,7 +1133,7 @@ function frame(now) {
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
-  for (const f of snow) {
+  for (const f of HB ? [] : snow) {
     f.y += f.v * m; f.w += .02 * m; f.x += Math.sin(f.w) * .35 * m;
     if (f.y > H + 30) { f.y = -30; f.x = rnd(0, W); }
     if (f.flake) {
@@ -1064,6 +1156,7 @@ function frame(now) {
 // ---------- 背景：夜空、极光、冰山、冰面 ----------
 function drawBG(T, m, dt) {
   setScreen(bx);
+  if (HB) { bx.globalCompositeOperation = 'source-over'; bx.globalAlpha = 1; bx.fillStyle = '#040915'; bx.fillRect(0, 0, W, H); return; }
   bx.globalCompositeOperation = 'source-over'; bx.globalAlpha = 1;
   const gS = oy + groundY * zoom, hS = oy + horizonY * zoom;
   // 天空底图（渐变 + 银河）只在尺寸或地平线变化时重画，平时直接贴图
@@ -1390,6 +1483,7 @@ function fwBurst(f, k) {
   SFX.boom(f.x / W, .6 + (1 - f.y / H) * .4, crackle || glitter);
 }
 function drawFireworks(dt, m) {
+  if (HB) return;
   const k = H / 800, hS = oy + horizonY * zoom;
   if (prog >= 1) {
     fwT -= dt / 1000;
@@ -1508,6 +1602,7 @@ const GIFTS = [   // [角度(度), 离树心的半径比例, 大小, 盒色, 丝
   [352, 1.1, .27, [150,190,228], [242,212,154]], [262, 1.42, .17, [228,232,242], [242,212,154]],
   [316, 1.46, .15, [214,190,140], [170,205,240]], [210, 1.4, .19, [44,66,128], [242,212,154]]];
 function drawGifts() {
+  if (HB) return;
   const k = prog >= 1 ? 1 : clamp01((prog - .55) / .35);
   if (k <= 0) return;
   ctx.save(); ctx.translate(cx, groundY); ctx.scale(1, .26);   // 树脚与礼物周围一圈香槟色暖光
@@ -1619,6 +1714,22 @@ function drawVeils(G, front, k) {
 // ---------- 金银双能量光带：银色主带 + 与之交织的金色副带 + 沿途的能量节点；建成后仍保留优雅的螺旋 ----------
 const ICEc = '170,215,255';
 const mix3 = (a, b, t) => `${a[0] + (b[0] - a[0]) * t | 0},${a[1] + (b[1] - a[1]) * t | 0},${a[2] + (b[2] - a[2]) * t | 0}`;
+let wake = [], wakeWarm = false;
+function newWake(t) {
+  const P = localPath(t), Q = localPath(Math.min(1, t + .006)), L = Math.hypot(Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]) || 1;
+  const tx = (Q[0] - P[0]) / L, ty = (Q[1] - P[1]) / L, tz = (Q[2] - P[2]) / L, rr = Math.hypot(P[0], P[2]) || 1, k = treeR * .006;
+  const sp = rnd(.5, 2.2), out = rnd(-.2, 1.1);
+  return { x: P[0] + rnd(-3, 3), y: P[1] + rnd(-3, 3), z: P[2] + rnd(-3, 3),
+    vx: (tx * sp + P[0] / rr * out + rnd(-.3, .3)) * k, vy: (ty * sp + rnd(-.3, .5)) * k, vz: (tz * sp + P[2] / rr * out + rnd(-.3, .3)) * k,
+    life: 1, dec: rnd(.007, .015), s: rnd(.8, 2), c: Math.random() < .45 ? CHAMP : Math.random() < .5 ? [235,244,255] : [170,210,255], ty: Math.random() < .35 ? 1 : 3 };
+}
+function stepWake(m) {
+  for (let i = wake.length - 1; i >= 0; i--) {
+    const w = wake[i], d = Math.pow(.965, m);
+    w.x += w.vx * m; w.y += w.vy * m; w.z += w.vz * m; w.vx *= d; w.vz *= d; w.vy = w.vy * d + .006 * m; w.life -= w.dec * m;
+    if (w.life <= 0) wake.splice(i, 1);
+  }
+}
 function shedDust(t0) {   // 光带脱落的星尘：越早的轨迹越多地化为细碎星尘
   for (let k = 0; k < 3; k++) if (Math.random() < .5) {
     const t = rnd(t0, 1), [x, y, z] = ribbonAt(t);
@@ -1740,55 +1851,65 @@ function drawGarland(born, toW, k) {
   }
   ctx.globalAlpha = 1;
 }
+let ORC = ctx;
+function buildOrnAtlas() {   // 每个装饰物预渲染成贴图集里的一格（128px），GPU 里作为带深度的公告板绘制
+  const cell = 128, cols = 8, rows = Math.max(1, Math.ceil(orns.length / cols));
+  const cv = document.createElement('canvas'); cv.width = cell * cols; cv.height = cell * rows;
+  ORC = cv.getContext('2d');
+  orns.forEach((o, i) => { o.cell = i; ORC.save(); ORC.globalAlpha = 1; ORC.globalCompositeOperation = 'lighter';
+    drawOrn(o, (i % cols + .5) * cell, ((i / cols | 0) + .5) * cell, cell / 7, 0, 0); ORC.restore(); });
+  ORC = ctx;
+  return { cv, cols, rows };
+}
 function drawOrn(o, sx, sy, s, lit, flashK) {
-  const ga = ctx.globalAlpha;
-  if (flashK > 0) { ctx.globalAlpha = Math.min(1, ga * flashK); const R = s * 6; ctx.drawImage(glowSpr(o.c), sx - R, sy - R, R * 2, R * 2); }
-  ctx.globalAlpha = ga * .3 * lit; const G = s * 2.6;
-  ctx.drawImage(glowSpr(o.c), sx - G, sy - G, G * 2, G * 2);
-  ctx.globalAlpha = ga;
-  if (o.type === 'pearl') { ctx.globalCompositeOperation = 'source-over'; ctx.drawImage(pearlSpr(o.c), sx - s, sy - s, s * 2, s * 2); ctx.globalCompositeOperation = 'lighter'; }
+  const ga = ORC.globalAlpha;
+  if (flashK > 0) { ORC.globalAlpha = Math.min(1, ga * flashK); const R = s * 6; ORC.drawImage(glowSpr(o.c), sx - R, sy - R, R * 2, R * 2); }
+  ORC.globalAlpha = ga * .3 * lit; const G = s * 2.6;
+  ORC.drawImage(glowSpr(o.c), sx - G, sy - G, G * 2, G * 2);
+  ORC.globalAlpha = ga;
+  if (o.type === 'pearl') { ORC.globalCompositeOperation = 'source-over'; ORC.drawImage(pearlSpr(o.c), sx - s, sy - s, s * 2, s * 2); ORC.globalCompositeOperation = 'lighter'; }
   else if (o.type === 'mstar' || o.type === 'gem') drawJewel(o, sx, sy, s);
   else if (o.type === 'crystal') {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(crystalSpr(o.c), sx - s * 1.2, sy - s * 1.2, s * 2.4, s * 2.4);
-    ctx.globalCompositeOperation = 'lighter';
+    ORC.globalCompositeOperation = 'source-over';
+    ORC.drawImage(crystalSpr(o.c), sx - s * 1.2, sy - s * 1.2, s * 2.4, s * 2.4);
+    ORC.globalCompositeOperation = 'lighter';
   } else if (o.type === 'bell') {
     const b = s * 3;
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(bellSpr(), sx - b / 2, sy - b / 2, b, b);
-    ctx.globalCompositeOperation = 'lighter';
+    ORC.globalCompositeOperation = 'source-over';
+    ORC.drawImage(bellSpr(), sx - b / 2, sy - b / 2, b, b);
+    ORC.globalCompositeOperation = 'lighter';
   } else if (o.type === 'flake') drawFlake(sx, sy, s * 1.25, time * .008 + o.ph);
   else if (o.type === 'hstar') {   // 镂空的香槟金星
-    ctx.save(); ctx.translate(sx, sy); ctx.rotate(Math.sin(time * .01 + o.ph) * .3);
-    const st = (ro, ri, dx = 0, dy = 0) => { ctx.beginPath(); for (let i = 0; i <= 10; i++) { const an = -Math.PI / 2 + i * Math.PI / 5, rr = s * (i % 2 ? ri : ro); ctx.lineTo(dx + Math.cos(an) * rr, dy + Math.sin(an) * rr); } };
-    ctx.globalCompositeOperation = 'source-over'; ctx.lineJoin = 'round';
-    st(1.3, .56, s * .09, s * .11); ctx.strokeStyle = 'rgba(110,74,28,.7)'; ctx.lineWidth = Math.max(1, s * .24); ctx.stroke();
-    const mg = ctx.createLinearGradient(-s, -s, s, s); mg.addColorStop(0, '#fff1d2'); mg.addColorStop(.4, '#e6bd72'); mg.addColorStop(.68, '#9c6e32'); mg.addColorStop(1, '#f2d498');
-    st(1.3, .56); ctx.strokeStyle = mg; ctx.lineWidth = Math.max(1, s * .2); ctx.stroke();
-    st(1.08, .46); ctx.strokeStyle = 'rgba(255,244,220,.45)'; ctx.lineWidth = Math.max(.5, s * .045); ctx.stroke();
-    ctx.restore(); ctx.globalCompositeOperation = 'lighter';
+    ORC.save(); ORC.translate(sx, sy); ORC.rotate(Math.sin(time * .01 + o.ph) * .3);
+    const st = (ro, ri, dx = 0, dy = 0) => { ORC.beginPath(); for (let i = 0; i <= 10; i++) { const an = -Math.PI / 2 + i * Math.PI / 5, rr = s * (i % 2 ? ri : ro); ORC.lineTo(dx + Math.cos(an) * rr, dy + Math.sin(an) * rr); } };
+    ORC.globalCompositeOperation = 'source-over'; ORC.lineJoin = 'round';
+    st(1.3, .56, s * .09, s * .11); ORC.strokeStyle = 'rgba(110,74,28,.7)'; ORC.lineWidth = Math.max(1, s * .24); ORC.stroke();
+    const mg = ORC.createLinearGradient(-s, -s, s, s); mg.addColorStop(0, '#fff1d2'); mg.addColorStop(.4, '#e6bd72'); mg.addColorStop(.68, '#9c6e32'); mg.addColorStop(1, '#f2d498');
+    st(1.3, .56); ORC.strokeStyle = mg; ORC.lineWidth = Math.max(1, s * .2); ORC.stroke();
+    st(1.08, .46); ORC.strokeStyle = 'rgba(255,244,220,.45)'; ORC.lineWidth = Math.max(.5, s * .045); ORC.stroke();
+    ORC.restore(); ORC.globalCompositeOperation = 'lighter';
   } else if (o.type === 'pendant') {   // 水晶吊坠：细线 + 菱形晶体 + 切面
-    ctx.strokeStyle = 'rgba(232,244,255,.25)'; ctx.lineWidth = .5;
-    ctx.beginPath(); ctx.moveTo(sx, sy - s * 3); ctx.lineTo(sx, sy - s * 1.4); ctx.stroke();
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = `rgba(${o.c},.26)`; ctx.strokeStyle = 'rgba(214,232,255,.55)'; ctx.lineWidth = .7;
-    ctx.beginPath(); ctx.moveTo(sx, sy - s * 1.4); ctx.lineTo(sx + s * .62, sy - s * .2); ctx.lineTo(sx, sy + s * 1.7); ctx.lineTo(sx - s * .62, sy - s * .2); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(sx - s * .62, sy - s * .2); ctx.lineTo(sx + s * .62, sy - s * .2); ctx.moveTo(sx, sy - s * 1.4); ctx.lineTo(sx + s * .15, sy - s * .2); ctx.lineTo(sx, sy + s * 1.7); ctx.stroke();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fillRect(sx - s * .25, sy - s * .7, 1.2, 1.2);
+    ORC.strokeStyle = 'rgba(232,244,255,.25)'; ORC.lineWidth = .5;
+    ORC.beginPath(); ORC.moveTo(sx, sy - s * 3); ORC.lineTo(sx, sy - s * 1.4); ORC.stroke();
+    ORC.globalCompositeOperation = 'source-over';
+    ORC.fillStyle = `rgba(${o.c},.26)`; ORC.strokeStyle = 'rgba(214,232,255,.55)'; ORC.lineWidth = .7;
+    ORC.beginPath(); ORC.moveTo(sx, sy - s * 1.4); ORC.lineTo(sx + s * .62, sy - s * .2); ORC.lineTo(sx, sy + s * 1.7); ORC.lineTo(sx - s * .62, sy - s * .2); ORC.closePath(); ORC.fill(); ORC.stroke();
+    ORC.beginPath(); ORC.moveTo(sx - s * .62, sy - s * .2); ORC.lineTo(sx + s * .62, sy - s * .2); ORC.moveTo(sx, sy - s * 1.4); ORC.lineTo(sx + s * .15, sy - s * .2); ORC.lineTo(sx, sy + s * 1.7); ORC.stroke();
+    ORC.globalCompositeOperation = 'lighter';
+    ORC.fillStyle = 'rgba(255,255,255,.8)'; ORC.fillRect(sx - s * .25, sy - s * .7, 1.2, 1.2);
   } else if (o.type === 'bow') {   // 半透明丝带蝴蝶结
-    ctx.save(); ctx.translate(sx, sy); ctx.rotate(Math.sin(time * .01 + o.ph) * .15);
-    ctx.globalCompositeOperation = 'source-over';
+    ORC.save(); ORC.translate(sx, sy); ORC.rotate(Math.sin(time * .01 + o.ph) * .15);
+    ORC.globalCompositeOperation = 'source-over';
     const L = new Path2D();
     for (const g of [-1, 1]) { L.moveTo(0, 0); L.bezierCurveTo(g * s * 1.7, -s * 1.4, g * s * 2.2, s * .35, 0, 0); }
     L.moveTo(0, 0); L.quadraticCurveTo(-s * .5, s * 1, -s * .95, s * 2); L.lineTo(-s * .6, s * 1.85); L.quadraticCurveTo(-s * .25, s * 1, 0, 0);
     L.moveTo(0, 0); L.quadraticCurveTo(s * .35, s * 1.1, s * .75, s * 2.05); L.lineTo(s * .4, s * 1.9); L.quadraticCurveTo(s * .15, s * 1.05, 0, 0);
-    ctx.fillStyle = `rgba(${o.c},.3)`; ctx.fill(L);
-    ctx.strokeStyle = 'rgba(255,236,200,.8)'; ctx.lineWidth = Math.max(.6, s * .08); ctx.stroke(L);
-    ctx.fillStyle = 'rgba(255,240,215,.9)'; ctx.beginPath(); ctx.arc(0, 0, s * .28, 0, TAU); ctx.fill();
-    ctx.restore(); ctx.globalCompositeOperation = 'lighter';
+    ORC.fillStyle = `rgba(${o.c},.3)`; ORC.fill(L);
+    ORC.strokeStyle = 'rgba(255,236,200,.8)'; ORC.lineWidth = Math.max(.6, s * .08); ORC.stroke(L);
+    ORC.fillStyle = 'rgba(255,240,215,.9)'; ORC.beginPath(); ORC.arc(0, 0, s * .28, 0, TAU); ORC.fill();
+    ORC.restore(); ORC.globalCompositeOperation = 'lighter';
   } else {   // 半透明宝石 / 微型星辰
-    const g = s * 1.1; ctx.drawImage(dotSpr(o.c), sx - g, sy - g, g * 2, g * 2);
+    const g = s * 1.1; ORC.drawImage(dotSpr(o.c), sx - g, sy - g, g * 2, g * 2);
   }
 }
 
@@ -1862,24 +1983,24 @@ function ballSpr(c) {
 }
 function drawFlake(x, y, s, sp) {
   // 六角雪花：主干 + 两对小枝 + 柔光底
-  const ga = ctx.globalAlpha;
-  ctx.globalAlpha = ga * .55;
-  ctx.drawImage(glowSpr([170,210,255]), x - s * 1.4, y - s * 1.4, s * 2.8, s * 2.8);
-  ctx.globalAlpha = ga;
-  ctx.strokeStyle = 'rgba(240,248,255,.95)'; ctx.lineWidth = .9; ctx.lineCap = 'round';
-  ctx.beginPath();
+  const ga = ORC.globalAlpha;
+  ORC.globalAlpha = ga * .55;
+  ORC.drawImage(glowSpr([170,210,255]), x - s * 1.4, y - s * 1.4, s * 2.8, s * 2.8);
+  ORC.globalAlpha = ga;
+  ORC.strokeStyle = 'rgba(240,248,255,.95)'; ORC.lineWidth = .9; ORC.lineCap = 'round';
+  ORC.beginPath();
   for (let k = 0; k < 6; k++) {
     const a = sp + k * Math.PI / 3, ca = Math.cos(a), sa = Math.sin(a);
-    ctx.moveTo(x, y); ctx.lineTo(x + ca * s, y + sa * s);
+    ORC.moveTo(x, y); ORC.lineTo(x + ca * s, y + sa * s);
     for (const [d, L] of [[.45, .32], [.72, .22]]) {
       const bx0 = x + ca * s * d, by0 = y + sa * s * d;
       for (const sg of [-1, 1]) {
         const b = a + sg * .8;
-        ctx.moveTo(bx0, by0); ctx.lineTo(bx0 + Math.cos(b) * s * L, by0 + Math.sin(b) * s * L);
+        ORC.moveTo(bx0, by0); ORC.lineTo(bx0 + Math.cos(b) * s * L, by0 + Math.sin(b) * s * L);
       }
     }
   }
-  ctx.stroke();
+  ORC.stroke();
 }
 // 星星：香槟金的晶体核心 + 冰蓝外晕 + 多层细腻星芒 + 运动时的能量喷流，克制而精致，不用大白光斑
 function drawStar(x, y, R, vx = 0, vy = 0, energy = 0) {
@@ -1949,22 +2070,22 @@ function pearlSpr(c) {
 // 镂空金属星 / 刻面宝石（替换原来的线框星和平面光点）
 function drawJewel(o, sx, sy, s) {
   if (o.type === 'mstar') {
-    ctx.save(); ctx.translate(sx, sy); ctx.rotate(Math.sin(time * .01 + o.ph) * .35);
-    ctx.globalCompositeOperation = 'source-over';
+    ORC.save(); ORC.translate(sx, sy); ORC.rotate(Math.sin(time * .01 + o.ph) * .35);
+    ORC.globalCompositeOperation = 'source-over';
     const pts = []; for (let i = 0; i < 10; i++) { const an = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? s * .55 : s * 1.3; pts.push([Math.cos(an) * rr, Math.sin(an) * rr]); }
-    const g = ctx.createLinearGradient(-s, -s, s, s); g.addColorStop(0, '#fff3d0'); g.addColorStop(.45, '#d9b56e'); g.addColorStop(1, '#7a5a26');
-    ctx.fillStyle = g; ctx.beginPath(); pts.forEach(([a, b]) => ctx.lineTo(a, b)); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = 'rgba(10,20,45,.9)'; ctx.beginPath(); pts.forEach(([a, b]) => ctx.lineTo(a * .55, b * .55)); ctx.closePath(); ctx.fill();   // 镂空
-    ctx.strokeStyle = 'rgba(255,240,200,.7)'; ctx.lineWidth = .6; ctx.beginPath(); pts.forEach(([a, b]) => ctx.lineTo(a, b)); ctx.closePath(); ctx.stroke();
-    ctx.restore(); ctx.globalCompositeOperation = 'lighter';
+    const g = ORC.createLinearGradient(-s, -s, s, s); g.addColorStop(0, '#fff3d0'); g.addColorStop(.45, '#d9b56e'); g.addColorStop(1, '#7a5a26');
+    ORC.fillStyle = g; ORC.beginPath(); pts.forEach(([a, b]) => ORC.lineTo(a, b)); ORC.closePath(); ORC.fill();
+    ORC.fillStyle = 'rgba(10,20,45,.9)'; ORC.beginPath(); pts.forEach(([a, b]) => ORC.lineTo(a * .55, b * .55)); ORC.closePath(); ORC.fill();   // 镂空
+    ORC.strokeStyle = 'rgba(255,240,200,.7)'; ORC.lineWidth = .6; ORC.beginPath(); pts.forEach(([a, b]) => ORC.lineTo(a, b)); ORC.closePath(); ORC.stroke();
+    ORC.restore(); ORC.globalCompositeOperation = 'lighter';
   } else {   // 刻面宝石：菱形晶体 + 内部亮点
     const r = s * .9;
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = `rgba(${o.c},.35)`; ctx.strokeStyle = 'rgba(240,248,255,.8)'; ctx.lineWidth = .6;
-    ctx.beginPath(); ctx.moveTo(sx, sy - r); ctx.lineTo(sx + r * .8, sy - r * .2); ctx.lineTo(sx, sy + r); ctx.lineTo(sx - r * .8, sy - r * .2); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(sx - r * .8, sy - r * .2); ctx.lineTo(sx + r * .8, sy - r * .2); ctx.stroke();
-    ctx.globalCompositeOperation = 'lighter';
-    const g = r * .7; ctx.drawImage(dotSpr(o.c), sx - g, sy - r * .4 - g, g * 2, g * 2);
+    ORC.globalCompositeOperation = 'source-over';
+    ORC.fillStyle = `rgba(${o.c},.35)`; ORC.strokeStyle = 'rgba(240,248,255,.8)'; ORC.lineWidth = .6;
+    ORC.beginPath(); ORC.moveTo(sx, sy - r); ORC.lineTo(sx + r * .8, sy - r * .2); ORC.lineTo(sx, sy + r); ORC.lineTo(sx - r * .8, sy - r * .2); ORC.closePath(); ORC.fill(); ORC.stroke();
+    ORC.beginPath(); ORC.moveTo(sx - r * .8, sy - r * .2); ORC.lineTo(sx + r * .8, sy - r * .2); ORC.stroke();
+    ORC.globalCompositeOperation = 'lighter';
+    const g = r * .7; ORC.drawImage(dotSpr(o.c), sx - g, sy - r * .4 - g, g * 2, g * 2);
   }
 }
 
