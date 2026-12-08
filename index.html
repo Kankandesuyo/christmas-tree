@@ -538,7 +538,7 @@ function drawBG(T, m, dt) {
   bx.save();
   bx.beginPath(); bx.rect(0, hS, W, H); bx.clip();
   // 星河倒影：天空沿地平线翻转，切成细条并轻轻错位，像冰面上微微晃动的水光
-  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .42;
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .9;
   const SH = 4;
   for (let y = hS; y < H; y += SH) {
     const src = 2 * hS - y - SH;
@@ -546,14 +546,18 @@ function drawBG(T, m, dt) {
     const d = y - hS, off = Math.sin(d * .09 - T * 1.4) * (.6 + d * .025);
     bx.drawImage(refC, 0, Math.max(0, src) / 2, rw, SH / 2, off, y, W, SH);
   }
-  bx.globalCompositeOperation = 'source-over';
-  // 树的倒影：前景画布已是屏幕坐标，按屏幕上的地面线翻转
-  bx.globalAlpha = .22;
-  bx.translate(0, gS * 2); bx.scale(1, -1);
-  bx.drawImage(fg, 0, 0, W, H);
+  // 树的倒影：前景画布已是屏幕坐标，按屏幕上的地面线翻转，同样切条晃动
+  bx.globalAlpha = .55;
+  for (let y = gS; y < H; y += SH) {
+    const src = 2 * gS - y - SH;
+    if (src + SH <= 0) break;
+    const d = y - gS, off = Math.sin(d * .08 - T * 1.6) * (.5 + d * .02);
+    bx.drawImage(fg, 0, Math.max(0, src) * DPR, W * DPR, SH * DPR, off, y, W, SH);
+  }
+  bx.globalCompositeOperation = 'source-over'; bx.globalAlpha = 1;
   bx.restore();
   const fade = bx.createLinearGradient(0, gS, 0, Math.max(gS + 1, H));
-  fade.addColorStop(0, 'rgba(2,6,15,0)'); fade.addColorStop(1, 'rgba(2,6,15,.85)');
+  fade.addColorStop(0, 'rgba(2,6,15,0)'); fade.addColorStop(1, 'rgba(2,6,15,.5)');
   bx.fillStyle = fade; bx.fillRect(0, gS, W, H);
   setWorld(bx);
   const hl = bx.createLinearGradient(0, horizonY - 2, 0, horizonY + 6);
