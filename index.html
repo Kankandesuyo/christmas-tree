@@ -1036,14 +1036,14 @@ function drawGifts() {
   const k = prog >= 1 ? 1 : clamp01((prog - .55) / .35);
   if (k <= 0) return;
   const list = GIFTS.map(([deg, rk, sz, box, rib], i) => {
-    const a = deg * Math.PI / 180, r = treeR * rk;
+    const a = deg * Math.PI / 180, r = Math.min(treeR * rk, (W * .46 - treeR * .2) / Math.max(.3, Math.abs(Math.cos(a))));   // 手机上别出屏
     const [sx, sy, sc] = proj(Math.cos(a) * r, treeH, Math.sin(a) * r);
     return { sx, sy, sc, sz, box, rib, z: Math.sin(a) * r, i };
   }).sort((a, b) => b.z - a.z);
   for (const g of list) {
     const e = clamp01(k * 1.6 - g.i * .06), pop = 1 - Math.pow(1 - e, 3);
     if (pop <= 0) continue;
-    const s = treeR * g.sz * g.sc * pop * (1 + .015 * Math.sin(time * .05 + g.i));
+    const s = treeR * g.sz * 1.35 * g.sc * pop * (1 + .015 * Math.sin(time * .05 + g.i));
     ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = .28 * pop;
     ctx.drawImage(glowSpr(g.rib), g.sx - s * .9, g.sy - s * .55, s * 1.8, s * .9);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = pop;
