@@ -172,6 +172,13 @@ const SFX = (() => {
       o.connect(a); a.connect(fx); o.start(t); o.stop(t + 1);
       if (crackle) for (let i = 0; i < 26; i++) noise(t + .5 + Math.random() * .9, .03 + Math.random() * .03, 'highpass', 3000, 2000, .07 + Math.random() * .08, p + (Math.random() - .5) * .4);
     },
+    // 粒子散开 / 聚拢：一阵风声 + 一串上行或下行的闪烁铃音
+    whoosh(out) {
+      if (!on) return; const t = ac.currentTime;
+      noise(t, 1.4, 'bandpass', out ? 400 : 3000, out ? 3000 : 400, .12, 0, 1.5);
+      const seq = [784, 988, 1175, 1568, 1976];
+      (out ? seq : seq.slice().reverse()).forEach((f, i) => bell(f, t + i * .07, .05, fx, 1.6));
+    },
     // 星星落地 / 树建成：一串清亮的铃声
     chime(up = false) {
       if (!on) return; const t = ac.currentTime;
@@ -328,6 +335,14 @@ const ribbonAt = t => {
 const ZMIN = .6, ZMAX = 3.2;
 let zoom = 1, zoomT = 1, fx = 0, fy = 0, fxT = null, fyT = null, ox = 0, oy = 0;
 let gesture = 'none';
+// 散开 / 聚拢：张开手 → scatT=1，粒子向四周飞散；捏合 → scatT=0，粒子飞回来重新拼成树
+let scat = 0, scatT = /[?&]scat/.test(location.search) ? 1 : 0;
+function scatVec(p, x, y) {   // 每个粒子一个飞散方向：从树心向外 + 随机扰动
+  const dx = x - cx, dy = y - (treeTop + treeH * .55);
+  const a = Math.atan2(dy, dx) + rnd(-.9, .9), M = Math.max(W, H) * rnd(.25, .85);
+  p.ex = Math.cos(a) * M; p.ey = Math.sin(a) * M * .8 - H * rnd(0, .15); p.dl = Math.random() * .35;
+}
+const scatK = p => { const u = clamp01(scat * 1.35 - p.dl); return u * u * (3 - 2 * u); };
 const setWorld = c => c.setTransform(DPR * zoom, 0, 0, DPR * zoom, DPR * ox, DPR * oy);
 const setScreen = c => c.setTransform(DPR, 0, 0, DPR, 0, 0);
 let rot = 0, rotV = 0.004, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
@@ -353,8 +368,10 @@ function frame(now) {
   fx += ((fxT ?? cx) - fx) * Math.min(1, .08 * m);
   fy += ((fyT ?? treeTop + treeH * .5) - fy) * Math.min(1, .08 * m);
   ox = fx * (1 - zoom); oy = fy * (1 - zoom);
-  if (gesture === 'open') zoomT = Math.min(ZMAX, zoomT * Math.exp(.7 * dt / 1000));
-  else if (gesture === 'pinch') zoomT = Math.max(ZMIN, zoomT * Math.exp(-.7 * dt / 1000));
+  if (gesture === 'open') { zoomT = Math.min(1.5, zoomT * Math.exp(.4 * dt / 1000)); if (scatT !== 1) { scatT = 1; SFX.whoosh(true); } }
+  else if (gesture === 'pinch') { zoomT = Math.max(ZMIN, zoomT * Math.exp(-.4 * dt / 1000)); if (scatT !== 0) { scatT = 0; SFX.whoosh(false); } }
+  scat += (scatT - scat) * Math.min(1, (scatT > scat ? .025 : .018) * m);
+  if (Math.abs(scat - scatT) < .001) scat = scatT;
   introT += dt / 1000;
   if (SKIP_INTRO && prog < 1) { introT = 99; prog = 1; landed = true; }
   if (prog < 1 && introT > FALL_SEC + LAND_PAUSE) { prog = Math.min(1, prog + dt / 1000 / BUILD_SEC); if (prog === 1) SFX.chime(true); }
@@ -374,7 +391,7 @@ function frame(now) {
     const p = sand[i];
     if (!p.rim) p.t += p.v * (0.6 + p.t) * flow * m;
     p.a += p.sp * (0.3 + 0.7 * flow) * m;
-    if (p.t >= 1) { sand[i] = newSand(false); continue; }
+    if (p.t >= 1) { const ex = p.ex, ey = p.ey, dl = p.dl; sand[i] = newSand(false); if (ex !== undefined) Object.assign(sand[i], { ex, ey, dl }); continue; }
     const d = prog >= 1 ? 1 : clamp01((p.t - front) / 0.12);
     if (d <= 0) continue;
     const de = 1 - Math.pow(1 - d, 3);
@@ -384,15 +401,28 @@ function frame(now) {
     const [sx, sy, sc] = proj(Math.cos(a) * r, p.t * treeH, z);
     let al = (1 - (Math.sin(a) + 1) * .3) * (0.65 + 0.35 * Math.sin(time * .08 + p.tw)) * de;
     if (p.t < .04) al *= p.t / .04;
-    const s = p.sz * sc * 2.8 / Math.pow(zoom, .65);   // 放大时光点不跟着变成大糊团，而是露出更多独立的冰晶
+    let s = p.sz * sc * 2.8 / Math.pow(zoom, .65);   // 放大时光点不跟着变成大糊团，而是露出更多独立的冰晶
+    let X = sx, Y = sy;
+    if (scat > 0) {
+      if (p.ex === undefined) scatVec(p, sx, sy);
+      const q = scatK(p);
+      if (q > 0) {   // 飞出去时带一点旋转和漂浮，像被风吹散的星尘
+        const sw = q * (1 - q) * 160;
+        X += p.ex * q / zoom + Math.sin(p.tw + time * .02) * 10 * q + Math.cos(p.a) * sw;
+        Y += p.ey * q / zoom + Math.cos(p.tw * 1.7 + time * .017) * 10 * q + Math.sin(p.a) * sw * .5;
+        al = Math.max(al, .55 * q) * (1 - .35 * q) + .25 * q * (.5 + .5 * Math.sin(time * .1 + p.tw));
+        s *= 1 + q * .6;
+      }
+    }
     ctx.globalAlpha = al > 1 ? 1 : al;
-    ctx.drawImage(p.spr, sx - s / 2, sy - s / 2, s, s);
+    ctx.drawImage(p.spr, X - s / 2, Y - s / 2, s, s);
   }
   ctx.globalAlpha = 1;
 
   // 白色螺旋光带
   const t0 = prog < 1 ? clamp01(front) : 0;
-  if (t0 < 1) {
+  ctx.globalAlpha = 1 - scat;
+  if (t0 < 1 && scat < .99) {
     // 按「前后深度 × 高度」分档：转到前面亮、背面暗；从树尖往下由细渐粗，像一笔书法
     const N = mobile ? 260 : 380, NB = 8, NT = 4, paths = [];
     for (let b = 0; b < NB * NT; b++) paths.push(new Path2D());
@@ -419,7 +449,7 @@ function frame(now) {
       ctx.strokeStyle = `rgba(255,255,255,${(.95 * a).toFixed(3)})`; ctx.lineWidth = 1.2 * w; ctx.stroke(P);
     }
     // 两道流光沿光带缓缓滑下：一小段更亮更粗的白光，头亮尾淡
-    for (const h of heads.slice(0, 2)) {
+    for (const h of heads.slice(0, scat > .05 ? 0 : 2)) {
       const L = .05, tEnd = h.t, tStart = tEnd - L;
       if (tStart < t0) continue;
       for (let j = 0; j < 6; j++) {
@@ -442,8 +472,9 @@ function frame(now) {
       dust.push({ x: sx, y: sy, vx: rnd(-.25, .25), vy: rnd(.15, .6), life: 1, s: rnd(1.5, 3.5), c: Math.random() < .2 ? [255,230,180] : [200,225,255] });
     }
   }
+  ctx.globalAlpha = 1;
   // 光带上流动的亮点
-  for (const h of heads) {
+  for (const h of scat > .5 ? [] : heads) {
     h.t += .0008 * m; if (h.t > 1) h.t -= 1;
     if (h.t < t0) continue;
     const [x, y, z] = ribbonAt(h.t);
@@ -460,8 +491,12 @@ function frame(now) {
     if (d <= 0) continue;
     const a = o.a + rot, r = radiusAt(o.t) * 1.02;
     const z = Math.sin(a) * r;
-    const [sx, sy, sc] = proj(Math.cos(a) * r, o.t * treeH, z);
-    ctx.globalAlpha = (z > 0 ? .15 : 1) * d;
+    let [sx, sy, sc] = proj(Math.cos(a) * r, o.t * treeH, z);
+    if (scat > 0) {
+      if (o.ex === undefined) scatVec(o, sx, sy);
+      const q = scatK(o); sx += o.ex * q * .7 / zoom; sy += o.ey * q * .7 / zoom;
+    }
+    ctx.globalAlpha = (z > 0 ? .15 * (1 - scat) + scat * .8 : 1) * d;
     const s = treeH * .014 * sc * (.85 + .15 * Math.sin(time * .06 + o.ph));
     if (o.type === 'ball') {
       const ga = ctx.globalAlpha;
@@ -484,6 +519,7 @@ function frame(now) {
     else drawFlake(sx, sy, s * 1.9, time * .008 + o.ph);
   }
   ctx.globalAlpha = 1;
+  drawGifts();
 
   for (let i = dust.length - 1; i >= 0; i--) {
     const q = dust[i];
@@ -946,6 +982,76 @@ function drawFireworks(dt, m) {
   }
 }
 
+// ---------- 树下的礼物盒：预先画好贴图，按远近排序后摆在地面上 ----------
+const GIFT = new Map();
+function giftSpr(box, rib) {
+  const key = box + '|' + rib;
+  if (GIFT.has(key)) return GIFT.get(key);
+  const S = 160, g = document.createElement('canvas'); g.width = g.height = S;
+  const x = g.getContext('2d');
+  const C = (c, k) => `rgb(${c.map(v => Math.max(0, Math.min(255, v * k | 0)))})`;
+  // 盒子：正面 + 右侧面 + 顶面，带一点透视
+  const L = 18, Rr = 112, T = 66, B = 150, dx = 30, dy = 20;
+  let gr = x.createLinearGradient(L, T, Rr, B);
+  gr.addColorStop(0, C(box, 1.25)); gr.addColorStop(.55, C(box, 1)); gr.addColorStop(1, C(box, .62));
+  x.fillStyle = gr; x.fillRect(L, T, Rr - L, B - T);
+  gr = x.createLinearGradient(Rr, 0, Rr + dx, 0); gr.addColorStop(0, C(box, .55)); gr.addColorStop(1, C(box, .38));
+  x.fillStyle = gr; x.beginPath(); x.moveTo(Rr, T); x.lineTo(Rr + dx, T - dy); x.lineTo(Rr + dx, B - dy); x.lineTo(Rr, B); x.fill();
+  gr = x.createLinearGradient(L, T - dy, Rr, T); gr.addColorStop(0, C(box, 1.5)); gr.addColorStop(1, C(box, 1.1));
+  x.fillStyle = gr; x.beginPath(); x.moveTo(L, T); x.lineTo(L + dx, T - dy); x.lineTo(Rr + dx, T - dy); x.lineTo(Rr, T); x.fill();
+  // 丝带：正面竖条 + 侧面横条 + 顶面十字
+  const mx = (L + Rr) / 2, w = 13, sm = (T + B) / 2;
+  gr = x.createLinearGradient(mx - w / 2, 0, mx + w / 2, 0);
+  gr.addColorStop(0, C(rib, .75)); gr.addColorStop(.45, C(rib, 1.35)); gr.addColorStop(1, C(rib, .7));
+  x.fillStyle = gr; x.fillRect(mx - w / 2, T, w, B - T);
+  x.fillStyle = C(rib, .6); x.beginPath();
+  x.moveTo(Rr, sm - w / 2); x.lineTo(Rr + dx, sm - w / 2 - dy); x.lineTo(Rr + dx, sm + w / 2 - dy); x.lineTo(Rr, sm + w / 2); x.fill();
+  x.fillStyle = C(rib, 1.2); x.beginPath();
+  x.moveTo(mx - w / 2, T); x.lineTo(mx - w / 2 + dx, T - dy); x.lineTo(mx + w / 2 + dx, T - dy); x.lineTo(mx + w / 2, T); x.fill();
+  x.beginPath();
+  x.moveTo(L + dx / 2, T - dy / 2 - w / 2); x.lineTo(Rr + dx / 2, T - dy / 2 - w / 2); x.lineTo(Rr + dx / 2, T - dy / 2 + w / 2); x.lineTo(L + dx / 2, T - dy / 2 + w / 2); x.fill();
+  // 蝴蝶结
+  const bx0 = mx + dx / 2, by0 = T - dy / 2;
+  for (const sg of [-1, 1]) {
+    gr = x.createRadialGradient(bx0 + sg * 14, by0 - 10, 2, bx0 + sg * 14, by0 - 8, 22);
+    gr.addColorStop(0, C(rib, 1.5)); gr.addColorStop(.6, C(rib, 1)); gr.addColorStop(1, C(rib, .55));
+    x.fillStyle = gr; x.beginPath(); x.ellipse(bx0 + sg * 15, by0 - 9, 17, 10, sg * -.5, 0, TAU); x.fill();
+    x.fillStyle = C(rib, .5); x.beginPath(); x.ellipse(bx0 + sg * 13, by0 - 8, 7, 3.5, sg * -.5, 0, TAU); x.fill();
+    x.fillStyle = C(rib, .9); x.beginPath(); x.moveTo(bx0, by0); x.lineTo(bx0 + sg * 12, by0 + 18); x.lineTo(bx0 + sg * 5, by0 + 16); x.fill();
+  }
+  x.fillStyle = C(rib, 1.3); x.beginPath(); x.ellipse(bx0, by0 - 5, 7, 6, 0, 0, TAU); x.fill();
+  // 高光边
+  x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1.5;
+  x.beginPath(); x.moveTo(L, B); x.lineTo(L, T); x.lineTo(L + dx, T - dy); x.lineTo(Rr + dx, T - dy); x.stroke();
+  x.fillStyle = 'rgba(255,255,255,.08)'; x.fillRect(L + 4, T + 4, (Rr - L) * .3, B - T - 8);
+  GIFT.set(key, g); return g;
+}
+const GIFTS = [   // [角度(度), 离树心的半径比例, 大小, 盒色, 丝带色]
+  [195, 1.05, .30, [200,30,50], [255,205,90]], [228, .92, .24, [235,240,250], [40,110,220]],
+  [252, 1.0, .36, [30,110,70], [255,205,90]], [276, .86, .22, [255,190,60], [210,30,50]],
+  [300, 1.04, .32, [40,80,190], [230,235,250]], [326, .9, .26, [170,30,120], [255,215,120]],
+  [350, 1.08, .28, [215,40,40], [240,245,255]], [262, 1.32, .18, [235,240,250], [210,30,50]],
+  [312, 1.36, .16, [255,190,60], [30,110,70]], [215, 1.3, .2, [40,80,190], [255,205,90]]];
+function drawGifts() {
+  const k = prog >= 1 ? 1 : clamp01((prog - .55) / .35);
+  if (k <= 0) return;
+  const list = GIFTS.map(([deg, rk, sz, box, rib], i) => {
+    const a = deg * Math.PI / 180, r = treeR * rk;
+    const [sx, sy, sc] = proj(Math.cos(a) * r, treeH, Math.sin(a) * r);
+    return { sx, sy, sc, sz, box, rib, z: Math.sin(a) * r, i };
+  }).sort((a, b) => b.z - a.z);
+  for (const g of list) {
+    const e = clamp01(k * 1.6 - g.i * .06), pop = 1 - Math.pow(1 - e, 3);
+    if (pop <= 0) continue;
+    const s = treeR * g.sz * g.sc * pop * (1 + .015 * Math.sin(time * .05 + g.i));
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = .28 * pop;
+    ctx.drawImage(glowSpr(g.rib), g.sx - s * .9, g.sy - s * .55, s * 1.8, s * .9);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = pop;
+    ctx.drawImage(giftSpr(g.box, g.rib), g.sx - s * .42, g.sy - s * .94, s, s);
+  }
+  ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 1;
+}
+
 // 金色铃铛：一次画成 128px 的高清贴图，金属渐变 + 线框纹 + 高光，之后反复使用
 let BELL = null;
 function bellSpr() {
@@ -1232,7 +1338,7 @@ gbtn.addEventListener('click', async () => {
     }
   }
   if (!gOn) return;
-  gstat.textContent = '张开手放大 · 捏合缩小 · 左右挥手转树';
+  gstat.textContent = '张开手散开 · 捏合聚回 · 左右挥手转树';
   requestAnimationFrame(sendFrame);
 });
 
@@ -1274,7 +1380,7 @@ function onHand(lm) {
   const hx = 1 - lm[9].x;
   if (prevHX !== null && !drag) rotV = Math.max(-.08, Math.min(.08, rotV + (hx - prevHX) * .5));
   prevHX = hx;
-  gstat.textContent = gesture === 'open' ? '张开：放大' : gesture === 'pinch' ? '捏合：缩小' : '保持';
+  gstat.textContent = gesture === 'open' ? '张开：粒子散开' : gesture === 'pinch' ? '捏合：聚回成树' : '保持';
   // 镜头画面是镜像的，所以 x 取反；手在哪儿就放大哪儿
   fxT = (1 - lm[9].x) * W; fyT = lm[9].y * H;
   // 小窗里画出手的关键点
