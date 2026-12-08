@@ -489,8 +489,8 @@ function makeGLX(R) {
   function ribbon(t0, k) {
     if (HR || t0 >= 1 || k < .01) return;
     const active = prog < 1, N = mobile ? 260 : 380, cr = Math.cos(rot), sr = Math.sin(rot), wz = 1 / Math.sqrt(zoom);
-    for (let s = 0; s < 4; s++) {
-      const HW = [7, 3.6, 3.6, 2.2][s], pts = [];
+    for (const s of [0, 1]) {
+      const HW = [7.5, 2.6][s], pts = [];
       for (let i = 0; i <= N; i++) {
         const t = t0 + (1 - t0) * i / N; let [x, y, z] = localPath(t);
         if (s === 1 || s === 2) { const ph = t * 70 - time * .015 + (s === 2 ? Math.PI : 0), rr = 1 + .045 * Math.sin(ph); x *= rr; z *= rr; y += Math.cos(ph) * treeH * .008; }
@@ -538,7 +538,7 @@ function makeGLX(R) {
     gl.depthMask(false);
     // ③ 能量云：预乘透明混合，不写深度
     if (ni) {
-      gl.useProgram(P_VL.p); cam(P_VL.U); gl.uniform1f(P_VL.U.uTime, tsec()); gl.uniform1f(P_VL.U.uK, k * SCL);
+      gl.useProgram(P_VL.p); cam(P_VL.U); gl.uniform1f(P_VL.U.uTime, tsec()); gl.uniform1f(P_VL.U.uK, k * SCL * .5);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); up(VL, VD, nv, VI, ni); gl.drawElements(gl.TRIANGLES, ni, gl.UNSIGNED_INT, 0);
     }
     gl.blendFunc(gl.ONE, gl.ONE);
@@ -579,7 +579,7 @@ function resize() {
   bx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   mobile = W * H < 500000;
   groundY = H * (W < H ? 0.77 : 0.74);   // 横屏时地面抬高，给祝福语留出独立区域
-  treeH = Math.min(groundY - H * 0.06, W * 1.35);
+  treeH = Math.min(groundY - H * 0.12, W * 1.3);
   treeR = Math.min(treeH * 0.36, W * 0.49);
   treeTop = groundY - treeH;
   horizonY = groundY - treeH * 0.05;
@@ -607,7 +607,7 @@ function scene() {
   for (let i = 0, N = mobile ? 6400 : 12500; i < N; i++) sand.push(newSand(true));
   dust = [];
   bokeh = [];
-  for (let i = 0; i < (mobile ? 9 : 14); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
+  for (let i = 0; i < (mobile ? 4 : 7); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
   orns = [];
   const OC = [ICE, [232,244,255], LAV, CHAMP];
   const OT = ['crystal', 'pearl', 'hstar', 'flake', 'bell', 'pendant', 'pearl', 'gem', 'crystal', 'flake', 'bow', 'pendant', 'mstar', 'pearl'];
@@ -620,7 +620,7 @@ function scene() {
     const t = rnd(b0, b1), a = rnd(0, TAU), kr = rnd(.7, .97), r = radiusAt(t, a) * kr, x = Math.cos(a) * r, y = t * treeH, z = Math.sin(a) * r;
     if (orns.some(q => Math.hypot(q.x - x, q.y - y, q.z - z) < treeR * (.07 + .05 * (q.tier + tier)))) continue;   // 最小间距
     orns.push({ type, tier, t, a, kr, x, y, z, sz: { bell: 1.05, pearl: .8, gem: .7, mstar: .85, bow: 1.1 }[type] ?? 1,
-      c: type === 'bell' || type === 'mstar' || type === 'hstar' ? CHAMP : type === 'pearl' ? [236,240,250] : type === 'bow' ? (Math.random() < .5 ? LAV : [255,214,170]) : OC[i % OC.length], ph: rnd(0, TAU) });
+      c: type === 'bell' || type === 'mstar' || type === 'hstar' ? CHAMP : type === 'pearl' ? [236,240,250] : (type === 'gem' || type === 'crystal') && Math.random() < .18 ? [196,40,72] : type === 'bow' ? (Math.random() < .5 ? LAV : [255,214,170]) : OC[i % OC.length], ph: rnd(0, TAU) });
     i++; n++;
   }
   // 金色微光串灯：另一条螺距不同的螺旋，和光带交叉；每 6 颗一段自然下垂
@@ -641,7 +641,7 @@ function scene() {
   // 六角雪花：大小不一，旋转着飘落；少数又大又近，略带虚化
   for (let i = 0; i < (mobile ? 34 : 60); i++) {
     const near = Math.random() < .15;
-    snow.push({ flake: true, x: rnd(0, W), y: rnd(-H, H), r: near ? rnd(9, 14) : rnd(3.5, 9), v: near ? rnd(.6, .9) : rnd(.25, .6),
+    snow.push({ flake: true, x: rnd(0, W), y: rnd(-H, H), r: near ? rnd(6, 8.5) : rnd(3, 7), v: near ? rnd(.6, .9) : rnd(.25, .6),
       w: rnd(0, TAU), rot: rnd(0, TAU), vr: rnd(-.015, .015), a: near ? rnd(.18, .28) : rnd(.45, .8) });
   }
   buildMilkyWay();
@@ -659,15 +659,15 @@ function scene() {
 const gss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
 function newSand(init) {
   const q = Math.random(), role = q < .35 ? 0 : q < .6 ? 1 : q < .8 ? 2 : q < .9 ? 3 : q < .97 ? 4 : 5;
-  const t = init ? Math.sqrt(Math.random()) : rnd(0, .03);
+  const t = Math.sqrt(Math.random());
   // 轮廓与体积粒子有六成聚在沿螺旋盘绕的星尘带上，其余散开，留出透光的空隙
   const a = role < 2 && Math.random() < .6 ? Math.floor(Math.random() * 6) * TAU / 6 + t * 7 + gss() * .32 : rnd(0, TAU);
   const k = [rnd(.88, 1.04), .25 + .6 * Math.pow(Math.random(), .7), rnd(.55, 1), rnd(1.05, 1.35), rnd(.45, 1), rnd(.75, 1)][role];
   // 一部分粒子附着在薄纱和枝叶上，沿着光绸缓缓流动（出生高度固定）
-  const onV = init && veils.length && Math.random() < [.6, .62, .45, 0, .3, 0][role];
+  const onV = init && veils.length && Math.random() < [.6, .62, .45, 0, .85, 0][role];
   if (onV) {
     const vl = role === 1 ? Math.floor(Math.random() * Math.min(veils.length, branches.length)) : Math.floor(Math.random() * veils.length), V = veils[vl], u = Math.random();
-    var VA = { vl, u, vv: role === 1 ? rnd(0, .6) : Math.pow(Math.random(), .6), vk: role === 1 ? rnd(.6, .95) : rnd(.97, 1.03), vs: rnd(.0005, .0013), bt: V.t0 + V.len * u };
+    var VA = { vl, u, vv: role === 1 ? rnd(0, .6) : role === 4 ? rnd(.72, 1) : Math.pow(Math.random(), .6), vk: role === 1 ? rnd(.6, .95) : rnd(.97, 1.03), vs: rnd(.0005, .0013), bt: V.t0 + V.len * u };
   }
   const c = role === 4 ? CHAMP : role === 1 ? (Math.random() < .3 ? LAV : ICE) : role === 3 ? [200,220,250] : pickCol();
   return { t, bt: t, a, k, role, v: rnd(.0006, .0014), sp: rnd(.0025, .004), c,
@@ -679,7 +679,7 @@ newSand = init => { const p = _ns(init); p.spr = dotSpr(p.c);
   p.gt = p.role === 5 ? (Math.random() < .45 ? 2 : 1) : p.role === 2 || (p.role === 0 && p.vv > .78) ? 1 : p.role === 3 || p.role === 4 ? 3 : 0;
   p.gb = p.gt === 0 ? .25 + 1.1 * Math.pow(Math.random(), 2.2) : .6 + .6 * Math.random();
   return p; };
-const GPS = [2.3, 3.5, 5.2, 3.2], GPI = [.7, .8, .95, .55];
+const GPS = [2.4, 3.6, 5.4, 3.2], GPI = [.9, .95, 1, .6];
 
 // 树体包络：一条连续的曲线 + 多频平滑起伏（角度与高度交织），没有层间突变，像垂坠的光绸
 let breath = 1;
@@ -728,7 +728,7 @@ function proj(x, y, z) {   // 透视相机：与 GPU 顶点着色器里的 P3() 
 }
 // 星星的螺旋路径（树的本地坐标，不含自转）：螺距不均匀、半径缓慢起伏、带一点自然摆动
 const pathA = t => TAU * TURNS * (t + .035 * Math.sin(t * 9.3 + .6));
-const pathR = t => treeR * t * (1.04 + .05 * Math.sin(t * 11 + 1)) + 4 + Math.pow(t, 3) * flareMax * .35;
+const pathR = t => radiusAt(t, pathA(t)) * (.97 + .04 * Math.sin(t * 11 + 1)) + 4;   // 星星贴着树体轮廓盘旋，不再在底部外扩成裙摆
 const pathY = t => t * treeH + Math.sin(t * 23) * treeH * .005;
 const localPath = t => { const a = pathA(t), r = pathR(t); return [Math.cos(a) * r, pathY(t), Math.sin(a) * r]; };
 const ribbonAt = t => { const [x, y, z] = localPath(t), c = Math.cos(rot), s = Math.sin(rot); return [x * c - z * s, y, x * s + z * c]; };
@@ -739,12 +739,12 @@ function buildVeils() {
   veils = [];
   const seg = mobile ? 16 : 22;
   for (const b of branches) {
-    const span = b.w * rnd(2.2, 2.8), t0 = Math.max(.04, b.tb - b.h * 1.15);
+    const span = b.w * rnd(1.4, 1.9), t0 = Math.max(.04, b.tb - b.h * 1.15);
     veils.push({ t0, len: b.h * 1.35 + .03, span, drop: rnd(.035, .07), w0: rnd(.5, .62), w1: rnd(1.02, 1.1),
       ph: rnd(0, TAU), fold: rnd(6, 10), a0: b.ab - span / 2, seg, cool: Math.random() < .7, br: 1,
       fib: [rnd(.3, .45), rnd(.6, .78), rnd(.85, .95)].slice(0, mobile ? 2 : 3) });
   }
-  const NP = mobile ? 6 : 9;
+  const NP = mobile ? 3 : 4;
   for (let i = 0; i < NP; i++) {
     const t0 = .06 + .86 * (i + Math.random() * .6) / NP;
     veils.push({ t0, len: rnd(.1, .15), span: rnd(2, 2.8), drop: rnd(.05, .09), w0: rnd(.35, .45), w1: rnd(1, 1.08),
@@ -778,6 +778,7 @@ const setWorld = c => c.setTransform(DPR * zoom, 0, 0, DPR * zoom, DPR * ox, DPR
 const setScreen = c => c.setTransform(DPR, 0, 0, DPR, 0, 0);
 let rot = 0, rotV = 0.004, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
 const ease = x => 1 - Math.pow(1 - x, 1.4);
+const PROG_ARR = 1 - Math.pow(1 - 1 / 1.16, 1 / 1.4);   // 星星抵达树顶时的构建进度
 // 开场：先有一颗星从天上落到地面，溅起光和涟漪，再沿螺旋往上把树建出来
 const FALL_SEC = 2.6, LAND_PAUSE = 1.6;
 let introT = 0, landed = false, ftrail = [], flash = 0, landX = 0, landY = 0;
@@ -819,13 +820,15 @@ function frame(now) {
   if (JUMP >= 0) {
     introT = JUMP; JUMP = -1; wakeWarm = true; landed = introT > FALL_SEC; if (landed) { landX = cx; landY = groundY; }
     prog = clamp01((introT - FALL_SEC - LAND_PAUSE) / BUILD_SEC);
-    crownT = prog >= 1 ? introT - FALL_SEC - LAND_PAUSE - BUILD_SEC : -1;
+    crownT = introT - FALL_SEC - LAND_PAUSE - BUILD_SEC * PROG_ARR; if (crownT < 0) crownT = -1;
   }
   if (crownT >= 0 && !FREEZE) crownT += dt / 1000;
   if (SKIP_INTRO && prog < 1) { introT = 99; prog = 1; landed = true; crownT = 99; crownBurst = true; }
-  if (prog < 1 && !FREEZE && introT > FALL_SEC + LAND_PAUSE) { prog = Math.min(1, prog + dt / 1000 / BUILD_SEC); if (prog === 1) { crownT = 0; SFX.chime(true); } }
-  const front = 1.04 - ease(prog) * 1.14;
+  if (prog < 1 && !FREEZE && introT > FALL_SEC + LAND_PAUSE) { prog = Math.min(1, prog + dt / 1000 / BUILD_SEC); }
+  const front = 1 - ease(prog) * 1.16;
+  if (crownT < 0 && prog > 0 && front <= 0) { crownT = 0; SFX.chime(true); }   // 星星抵达树顶 → 星冠诞生，顶部星尘随之凝聚完成
   const flow = clamp01((prog - .85) / .15);
+  document.documentElement.dataset.renderer = GLX ? 'webgl2' : 'canvas2d';
   SST = introT < FALL_SEC ? 'FALLING' : introT < FALL_SEC + .4 ? 'IMPACT' : prog <= 0 ? 'CHARGING' : prog < 1 ? 'ASCENDING' : crownT < 2.6 ? 'CROWN' : 'IDLE';
 
   // ---------- 前景：树 ----------
@@ -885,7 +888,7 @@ function frame(now) {
     if (V) { p.u += p.vs * (.25 + .75 * flow) * m; if (p.u > 1) p.u -= 1; p.t = V.t0 + V.len * p.u; }
     else { p.t += p.v * (0.6 + p.t) * flow * m * (p.role === 2 ? 1.6 : 1); p.a += p.sp * (0.3 + 0.7 * flow) * m; }
     if (HP) continue;
-    if (p.t >= 1) { const ex = p.ex, ey = p.ey, dl = p.dl; sand[i] = newSand(false); if (ex !== undefined) Object.assign(sand[i], { ex, ey, dl }); continue; }
+    if (p.t >= 1) { const ex = p.ex, ey = p.ey, dl = p.dl; sand[i] = newSand(false); if (ex !== undefined) Object.assign(sand[i], { ex, ey, dl }); sand[i].fi = 0; continue; }
     const d = born(p.bt ?? p.t);
     if (d <= 0) continue;
     let x0, y0, z0;
@@ -903,6 +906,8 @@ function frame(now) {
     if (d < 1) al *= .6 + .8 * d * (1 - d) + .4 * d;
     al += waveB(p.t) * .7 * facing;
     if (p.t < .04) al *= p.t / .04;
+    if (p.fi < 1) { p.fi = Math.min(1, p.fi + .015 * m); al *= p.fi; }   // 重生的粒子淡入
+    if (!V && p.t > .93) al *= (1 - p.t) / .07;   // 流到底部前淡出
     if (V) al *= Math.min(1, p.u * 6, (1 - p.u) * 6);   // 流到薄纱两端时淡出，不会瞬移
     let s = p.sz * sc * 2.8 / Math.pow(zoom, .65) * (d < 1 ? 1.5 - .5 * d : 1);
     let PX = sx, PY = sy;
@@ -994,7 +999,7 @@ function frame(now) {
       if (o.ex === undefined) scatVec(o, sx, sy);
       const q = scatK(o); sx += o.ex * q * .7 / zoom; sy += o.ey * q * .7 / zoom;
     }
-    const lit = prog < 1 || waveT < 0 ? .5 : waveT > 1.3 ? 1 : .5 + .5 * clamp01((waveT - o.t) * 8);
+    const lit = waveT < 0 ? .5 : waveT > 1.3 ? 1 : .5 + .5 * clamp01((waveT - o.t) * 8);
     const flashK = lit > .5 && lit < 1 ? Math.sin((lit - .5) / .5 * Math.PI) : 0;
     const back = Z > 0 ? (GLX ? .55 : .28) : 1;
     const s = treeH * .015 * o.sz * o.tier * sc * e;
@@ -1053,7 +1058,7 @@ function frame(now) {
 
   // ---------- 星星：坠落、落地、螺旋上升、停在树顶，始终是同一颗星，位置和大小连续变化 ----------
   const [lx, ly] = proj(...ribbonAt(1));
-  const SZ0 = treeH * .024, grow = prog >= 1 ? 1 : clamp01((.12 - front) / .22), gE = grow * grow * (3 - 2 * grow);
+  const SZ0 = treeH * .028, grow = prog >= 1 ? 1 : clamp01((.12 - front) / .22), gE = grow * grow * (3 - 2 * grow);
   let stX, stY, stR = SZ0 * (1 + .45 * gE), energy = 0;
   if (introT < FALL_SEC) {
     // 第一幕：从远处划着弧线加速坠落
@@ -1167,7 +1172,7 @@ function drawBG(T, m, dt) {
     const sky = sk.createLinearGradient(0, 0, 0, Math.max(1, hS));
     sky.addColorStop(0, '#01020a'); sky.addColorStop(.6, '#05102b'); sky.addColorStop(1, '#10264f');
     sk.fillStyle = sky; sk.fillRect(0, 0, W, H);
-    sk.globalCompositeOperation = 'lighter'; sk.drawImage(mwC, 0, 0, W, H);
+    sk.globalCompositeOperation = 'lighter'; sk.globalAlpha = .55; sk.drawImage(mwC, 0, 0, W, H); sk.globalAlpha = 1;
     sk.globalCompositeOperation = 'source-over';
   }
   bx.drawImage(skyC, 0, 0, W, H);
@@ -1269,7 +1274,7 @@ function drawBG(T, m, dt) {
   bx.save();
   bx.beginPath(); bx.rect(0, hS, W, H); bx.clip();
   // 星河倒影：天空沿地平线翻转，切成细条并轻轻错位，像冰面上微微晃动的水光
-  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .9;
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .6;
   const SH = 4;
   for (let y = hS; y < H; y += SH) {
     const src = 2 * hS - y - SH;
@@ -1596,18 +1601,18 @@ function giftSpr(box, rib) {
   GIFT.set(key, g); return g;
 }
 const GIFTS = [   // [角度(度), 离树心的半径比例, 大小, 盒色, 丝带色]：冰蓝 / 珍珠白 / 香槟金
-  [195, 1.12, .28, [44,66,128], [242,212,154]], [226, .8, .24, [228,232,242], [242,212,154]],
-  [252, 1.02, .34, [214,190,140], [245,248,255]], [280, .74, .2, [150,190,228], [242,212,154]],
-  [302, 1.16, .3, [228,232,242], [214,180,120]], [330, .86, .25, [44,66,128], [245,236,215]],
-  [352, 1.1, .27, [150,190,228], [242,212,154]], [262, 1.42, .17, [228,232,242], [242,212,154]],
-  [316, 1.46, .15, [214,190,140], [170,205,240]], [210, 1.4, .19, [44,66,128], [242,212,154]]];
+  [200, .98, .27, [44,66,128], [242,212,154]], [228, .78, .23, [228,232,242], [242,212,154]],
+  [250, .92, .34, [214,190,140], [245,248,255]], [276, .7, .19, [122,48,62], [242,212,154]],
+  [300, .96, .3, [228,232,242], [214,180,120]], [326, .8, .24, [44,66,128], [245,236,215]],
+  [348, .98, .26, [150,190,228], [242,212,154]], [262, 1.14, .16, [228,232,242], [242,212,154]],
+  [314, 1.15, .15, [122,48,62], [242,212,154]], [214, 1.12, .18, [214,190,140], [245,248,255]]];
 function drawGifts() {
   if (HB) return;
   const k = prog >= 1 ? 1 : clamp01((prog - .55) / .35);
   if (k <= 0) return;
   ctx.save(); ctx.translate(cx, groundY); ctx.scale(1, .26);   // 树脚与礼物周围一圈香槟色暖光
   const wg = ctx.createRadialGradient(0, 0, 0, 0, 0, treeR * 1.5);
-  wg.addColorStop(0, `rgba(255,205,140,${(.16 * k * (1 - scat)).toFixed(3)})`); wg.addColorStop(.5, `rgba(255,190,120,${(.06 * k * (1 - scat)).toFixed(3)})`); wg.addColorStop(1, 'rgba(255,190,120,0)');
+  wg.addColorStop(0, `rgba(255,205,140,${(.07 * k * (1 - scat)).toFixed(3)})`); wg.addColorStop(.5, `rgba(255,190,120,${(.06 * k * (1 - scat)).toFixed(3)})`); wg.addColorStop(1, 'rgba(255,190,120,0)');
   ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = wg; ctx.fillRect(-treeR * 1.5, -treeR * 1.5, treeR * 3, treeR * 3); ctx.restore();
   const list = GIFTS.map(([deg, rk, sz, box, rib], i) => {
     const a = deg * Math.PI / 180, r = Math.min(treeR * rk, (W * .46 - treeR * .2) / Math.max(.3, Math.abs(Math.cos(a))));   // 手机上别出屏
