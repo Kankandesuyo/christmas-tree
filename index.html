@@ -27,6 +27,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 @keyframes write{from{opacity:1;-webkit-mask-position:100% 0;mask-position:100% 0}to{opacity:1;-webkit-mask-position:0 0;mask-position:0 0}}
 @keyframes sheen{0%{background-position:150% 0}55%,100%{background-position:-50% 0}}
 .gbtn{position:fixed;z-index:3;right:12px;top:max(10px,env(safe-area-inset-top));min-height:40px;padding:0 16px;border-radius:20px;border:1px solid rgba(180,210,255,.45);background:rgba(10,25,60,.55);color:#e4eeff;font:14px/1 sans-serif;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);cursor:pointer}
+.sbtn{right:auto;left:12px}
 .gbtn:focus-visible{outline:2px solid #9cc8ff;outline-offset:2px}
 .gpanel{position:fixed;z-index:3;right:12px;top:calc(max(10px,env(safe-area-inset-top)) + 50px);width:160px;pointer-events:none}
 .gpanel[hidden]{display:none}.gpanel.err .gcam{display:none}.gpanel.err{pointer-events:none}
@@ -44,8 +45,137 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 <canvas id="fg"></canvas>
 <div class="hint" id="hint">拖动旋转 · 双指或滚轮缩放 · 双击重播</div>
 <button id="gbtn" class="gbtn" type="button">开启手势</button>
+<button id="sbtn" class="gbtn sbtn" type="button">♪ 点我开声音</button>
 <div id="gpanel" class="gpanel" hidden><div class="gcam"><video id="cam" playsinline muted></video><canvas id="gcv"></canvas></div><div id="gstat"></div></div>
 <div class="msg"><h1>Merry Christmas</h1></div>
+<script>
+// ================= 声音：全部用 Web Audio 现场合成，不需要任何音频文件 =================
+// 音乐是《平安夜》(Silent Night, 1818, 公有领域)，音乐盒音色 + 柔和和弦垫底
+const SFX = (() => {
+  let ac = null, master, music, fx, noiseBuf, on = false, timer = 0, nextT = 0, step = 0;
+  const N = { C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392, A4: 440, B4: 493.88, C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46 };
+  const S = [ // [音, 时值(八分音符)]
+    ['G4',1.5],['A4',.5],['G4',1],['E4',3], ['G4',1.5],['A4',.5],['G4',1],['E4',3],
+    ['D5',2],['D5',1],['B4',3], ['C5',2],['C5',1],['G4',3],
+    ['A4',2],['A4',1],['C5',1.5],['B4',.5],['A4',1], ['G4',1.5],['A4',.5],['G4',1],['E4',3],
+    ['A4',2],['A4',1],['C5',1.5],['B4',.5],['A4',1], ['G4',1.5],['A4',.5],['G4',1],['E4',3],
+    ['D5',2],['D5',1],['F5',1.5],['D5',.5],['B4',1], ['C5',3],['E5',3],
+    ['C5',1.5],['G4',.5],['E4',1],['G4',1.5],['F4',.5],['D4',1], ['C4',6], [null,6]];
+  // 每小节(6个八分音符)的和弦
+  const CH = { C: [130.81, 164.81, 196], F: [174.61, 220, 261.63], G: [98, 146.83, 196, 174.61] };
+  const BARS = ['C','C','G','C','F','C','F','C','G','C','G','C','C'];
+  const E8 = .36;                 // 一个八分音符的秒数（慢一点更安静）
+  let beatPos = 0;
+
+  function init() {
+    if (ac) return;
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
+    master = ac.createGain(); master.gain.value = 0;
+    master.connect(comp); comp.connect(ac.destination);
+    // 混响：用衰减噪声做一个 3 秒的冷冽大厅
+    const len = ac.sampleRate * 3, ir = ac.createBuffer(2, len, ac.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
+    const rev = ac.createConvolver(); rev.buffer = ir;
+    const wet = ac.createGain(); wet.gain.value = .55; rev.connect(wet); wet.connect(master);
+    music = ac.createGain(); music.gain.value = .5; music.connect(master); music.connect(rev);
+    fx = ac.createGain(); fx.gain.value = .6; fx.connect(master); fx.connect(rev);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    document.addEventListener('visibilitychange', () => { if (!ac) return; document.hidden ? ac.suspend() : on && ac.resume(); });
+  }
+
+  // 音乐盒的一个音：基音 + 泛音，敲击后自然衰减
+  function bell(f, t, vol, dest = music, dur = 2.6) {
+    for (const [mul, g, dd] of [[1, 1, 1], [2, .28, .5], [3.01, .12, .3], [4.2, .05, .2]]) {
+      const o = ac.createOscillator(), a = ac.createGain();
+      o.type = 'sine'; o.frequency.value = f * mul;
+      a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(vol * g, t + .006);
+      a.gain.exponentialRampToValueAtTime(.0001, t + dur * dd);
+      o.connect(a); a.connect(dest); o.start(t); o.stop(t + dur * dd + .05);
+    }
+  }
+  function pad(freqs, t, dur) {
+    for (const f of freqs) for (const det of [-4, 4]) {
+      const o = ac.createOscillator(), a = ac.createGain(), lp = ac.createBiquadFilter();
+      o.type = 'triangle'; o.frequency.value = f; o.detune.value = det;
+      lp.type = 'lowpass'; lp.frequency.value = 900;
+      a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(.035, t + dur * .35);
+      a.gain.linearRampToValueAtTime(0, t + dur + .4);
+      o.connect(lp); lp.connect(a); a.connect(music); o.start(t); o.stop(t + dur + .5);
+    }
+  }
+  function schedule() {
+    while (nextT < ac.currentTime + .4) {
+      const [n, len] = S[step];
+      // 小节开头：垫一个和弦 + 低音 + 高八度的小琶音
+      if (beatPos % 6 === 0) {
+        const bar = (beatPos / 6) % BARS.length, ch = CH[BARS[bar]];
+        if (step < S.length - 1) {
+          pad(ch, nextT, E8 * 6);
+          bell(ch[0] / 2, nextT, .22, music, 3.5);
+          ch.slice(0, 3).forEach((f, i) => bell(f * 4, nextT + E8 * (2 + i * 1.3), .035, music, 2));
+        }
+      }
+      if (n) bell(N[n], nextT, .2);
+      nextT += len * E8; beatPos += len; step++;
+      if (step >= S.length) { step = 0; beatPos = 0; }
+    }
+  }
+
+  function noise(t, dur, type, f0, f1, vol, pan, q = 1) {
+    const s = ac.createBufferSource(), flt = ac.createBiquadFilter(), a = ac.createGain(), p = ac.createStereoPanner ? ac.createStereoPanner() : null;
+    s.buffer = noiseBuf; s.loop = true;
+    flt.type = type; flt.Q.value = q; flt.frequency.setValueAtTime(f0, t); flt.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    a.gain.setValueAtTime(vol, t); a.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    s.connect(flt); flt.connect(a);
+    if (p) { p.pan.value = pan; a.connect(p); p.connect(fx); } else a.connect(fx);
+    s.start(t, Math.random()); s.stop(t + dur + .05);
+  }
+  const panOf = x => Math.max(-1, Math.min(1, x * 2 - 1)) * .8;
+
+  return {
+    get on() { return on; },
+    start() {
+      init(); on = true; ac.resume();
+      master.gain.cancelScheduledValues(ac.currentTime);
+      master.gain.setTargetAtTime(.9, ac.currentTime, .4);
+      if (!timer) { nextT = ac.currentTime + .3; timer = setInterval(schedule, 120); }
+    },
+    stop() {
+      on = false; if (!ac) return;
+      master.gain.setTargetAtTime(0, ac.currentTime, .15);
+      clearInterval(timer); timer = 0;
+      setTimeout(() => !on && ac.suspend(), 600);
+    },
+    // 火箭升空：细细的哨音 + 气流声
+    launch(x) {
+      if (!on) return; const t = ac.currentTime, p = panOf(x);
+      noise(t, 1.1, 'bandpass', 600, 2600, .05, p, 3);
+      const o = ac.createOscillator(), a = ac.createGain();
+      o.frequency.setValueAtTime(900, t); o.frequency.exponentialRampToValueAtTime(2200, t + 1);
+      a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(.012, t + .2); a.gain.linearRampToValueAtTime(0, t + 1.1);
+      o.connect(a); a.connect(fx); o.start(t); o.stop(t + 1.2);
+    },
+    // 烟花炸开：低沉的“嘭” + 爆裂噪声，远处的烟花更闷
+    boom(x, size = 1, crackle = false) {
+      if (!on) return; const t = ac.currentTime + .05, p = panOf(x);
+      noise(t, 1.8, 'lowpass', 1500, 120, .55 * size, p, .7);
+      const o = ac.createOscillator(), a = ac.createGain();
+      o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(38, t + .6);
+      a.gain.setValueAtTime(.5 * size, t); a.gain.exponentialRampToValueAtTime(.0001, t + .9);
+      o.connect(a); a.connect(fx); o.start(t); o.stop(t + 1);
+      if (crackle) for (let i = 0; i < 26; i++) noise(t + .5 + Math.random() * .9, .03 + Math.random() * .03, 'highpass', 3000, 2000, .07 + Math.random() * .08, p + (Math.random() - .5) * .4);
+    },
+    // 星星落地 / 树建成：一串清亮的铃声
+    chime(up = false) {
+      if (!on) return; const t = ac.currentTime;
+      const seq = up ? [523.25, 659.25, 783.99, 1046.5, 1318.5] : [1046.5, 783.99, 659.25];
+      seq.forEach((f, i) => bell(f, t + i * .11, .09, fx, 3));
+    },
+  };
+})();
+</script>
 <script>
 {
 const bg = document.getElementById('bg'), fg = document.getElementById('fg');
@@ -222,7 +352,7 @@ function frame(now) {
   else if (gesture === 'pinch') zoomT = Math.max(ZMIN, zoomT * Math.exp(-.7 * dt / 1000));
   introT += dt / 1000;
   if (SKIP_INTRO && prog < 1) { introT = 99; prog = 1; landed = true; }
-  if (prog < 1 && introT > FALL_SEC + LAND_PAUSE) prog = Math.min(1, prog + dt / 1000 / BUILD_SEC);
+  if (prog < 1 && introT > FALL_SEC + LAND_PAUSE) { prog = Math.min(1, prog + dt / 1000 / BUILD_SEC); if (prog === 1) SFX.chime(true); }
   const front = 1.04 - ease(prog) * 1.14;
   const flow = clamp01((prog - .85) / .15);
 
@@ -391,7 +521,7 @@ function frame(now) {
     if (Math.random() < m) sparks.push({ x, y, vx: rnd(-.6, .6), vy: rnd(-.6, .4), life: rnd(.5, .9), c: pickCol() });
   } else if (!landed) {
     // 落地：一团星光、闪光和几圈涟漪
-    landed = true; flash = 1; landX = lx; landY = ly; ftrail = [];
+    landed = true; flash = 1; landX = lx; landY = ly; ftrail = []; SFX.chime();
     for (let i = 0; i < 160; i++) {
       const a = rnd(Math.PI, TAU), v = rnd(1, 5.5);
       sparks.push({ x: lx, y: ly, vx: Math.cos(a) * v, vy: Math.sin(a) * v * .8, life: 1, c: Math.random() < .2 ? [255,215,140] : pickCol() });
@@ -741,6 +871,7 @@ function fwBurst(f, k) {
     fws.push({ x: f.x, y: f.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, dec: rnd(.011, .015), g: .4, dr: .97, c: HOT, tr: [], glit: true, ph: rnd(0, TAU) });
   }
   fwGlows.push({ x: f.x, y: f.y, c: f.c, a: 1, r: (willow ? 260 : 220) * k });
+  SFX.boom(f.x / W, .6 + (1 - f.y / H) * .4, crackle || glitter);
 }
 function drawFireworks(dt, m) {
   const k = H / 800, hS = oy + horizonY * zoom;
@@ -762,7 +893,8 @@ function drawFireworks(dt, m) {
   ctx.lineCap = 'round';
   for (let i = fws.length - 1; i >= 0; i--) {
     const f = fws[i];
-    if (f.delay > 0) { f.delay -= dt / 1000; continue; }
+    if (f.delay > 0) { f.delay -= dt / 1000; if (f.delay <= 0) SFX.launch(f.x / W); continue; }
+    if (f.rocket && !f.snd) { f.snd = true; if (!(f.delay < 0)) SFX.launch(f.x / W); }
     f.tr.push(f.x, f.y);
     if (f.tr.length > (f.rocket ? 20 : f.willow ? 24 : 14)) f.tr.splice(0, 2);
     f.x += f.vx * m; f.y += f.vy * m;
@@ -983,6 +1115,12 @@ fg.addEventListener('wheel', e => {
 }, { passive: false });
 
 // ---------- 摄像头手势：张开手放大，捏合缩小，手的位置决定放大哪里 ----------
+const sbtn = document.getElementById('sbtn');
+const sndUI = () => sbtn.textContent = SFX.on ? '♪ 关闭声音' : '♪ 开启声音';
+sbtn.addEventListener('click', e => { e.stopPropagation(); sndAsked = true; SFX.on ? SFX.stop() : SFX.start(); sndUI(); });
+// 浏览器规定声音必须由用户触发：第一次点屏幕就自动开声音
+let sndAsked = false;
+addEventListener('pointerdown', e => { if (sndAsked || e.target === sbtn) return; sndAsked = true; SFX.start(); sndUI(); }, { capture: true });
 const gbtn = document.getElementById('gbtn'), gpanel = document.getElementById('gpanel');
 const cam = document.getElementById('cam'), gcv = document.getElementById('gcv'), gx = gcv.getContext('2d');
 const gstat = document.getElementById('gstat');
