@@ -85,9 +85,12 @@ function glowSpr(c) {
 
 const aurC = document.createElement('canvas'), ax = aurC.getContext('2d');
 const aurB = document.createElement('canvas'), bb = aurB.getContext('2d');
+const skyC = document.createElement('canvas'), sk = skyC.getContext('2d');
+const refC = document.createElement('canvas'), rf = refC.getContext('2d');   // 天空层（用于冰面倒影）
+const mwC = document.createElement('canvas'), mw = mwC.getContext('2d');      // 银河，只在尺寸变化时画一次
 const bl1 = document.createElement('canvas'), b1 = bl1.getContext('2d'), bl2 = document.createElement('canvas'), b2 = bl2.getContext('2d');
 let W, H, DPR, cx, groundY, horizonY, treeTop, treeH, treeR, flareMax, mobile;
-let dust = [], bokeh = [], sand = [], orns = [], glints = [], sparks = [], snow = [], stars = [], heads = [], ripples = [], mtnB = [], mtnF = [], aur = [];
+let fws = [], fwT = 1.5, dust = [], bokeh = [], sand = [], orns = [], glints = [], sparks = [], snow = [], stars = [], heads = [], ripples = [], mtnB = [], mtnF = [], aur = [];
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -95,9 +98,9 @@ function resize() {
   for (const c of [bg, fg]) { c.width = W * DPR; c.height = H * DPR; }
   bx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   mobile = W * H < 500000;
-  groundY = H * (W < H ? 0.74 : 0.8);
-  treeH = Math.min(groundY - H * 0.085, W * 1.25);
-  treeR = Math.min(treeH * 0.34, W * 0.46);
+  groundY = H * (W < H ? 0.77 : 0.83);
+  treeH = Math.min(groundY - H * 0.06, W * 1.35);
+  treeR = Math.min(treeH * 0.36, W * 0.49);
   treeTop = groundY - treeH;
   horizonY = groundY - treeH * 0.05;
   cx = W / 2;
@@ -143,6 +146,13 @@ function scene() {
   for (let i = 0; i < (mobile ? 110 : 200); i++) stars.push({ x: rnd(0, W), y: rnd(0, horizonY), r: rnd(.3, 1.2), ph: rnd(0, TAU) });
   snow = [];
   for (let i = 0; i < (mobile ? 50 : 100); i++) snow.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(.5, 1.6), v: rnd(.25, .8), w: rnd(0, TAU) });
+  // 六角雪花：大小不一，旋转着飘落；少数又大又近，略带虚化
+  for (let i = 0; i < (mobile ? 34 : 60); i++) {
+    const near = Math.random() < .15;
+    snow.push({ flake: true, x: rnd(0, W), y: rnd(-H, H), r: near ? rnd(16, 26) : rnd(4, 11), v: near ? rnd(.7, 1.1) : rnd(.25, .6),
+      w: rnd(0, TAU), rot: rnd(0, TAU), vr: rnd(-.015, .015), a: near ? rnd(.25, .4) : rnd(.55, .9) });
+  }
+  buildMilkyWay();
   mtnB = ridge(mobile ? 10 : 16, horizonY, treeH * .12);
   mtnF = ridge(mobile ? 7 : 11, horizonY, treeH * .05);
   aur = [
@@ -220,6 +230,7 @@ function frame(now) {
   ctx.fillStyle = `rgba(0,0,0,${Math.min(1, .5 * m).toFixed(3)})`;
   ctx.fillRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter';
+  drawFireworks(dt, m);
   setWorld(ctx);
 
   for (let i = 0; i < sand.length; i++) {
@@ -426,7 +437,16 @@ function frame(now) {
   ctx.globalCompositeOperation = 'source-over';
   for (const f of snow) {
     f.y += f.v * m; f.w += .02 * m; f.x += Math.sin(f.w) * .35 * m;
-    if (f.y > H + 5) { f.y = -5; f.x = rnd(0, W); }
+    if (f.y > H + 30) { f.y = -30; f.x = rnd(0, W); }
+    if (f.flake) {
+      f.rot += f.vr * m;
+      ctx.globalAlpha = f.a;
+      ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.rot);
+      ctx.drawImage(flakeSpr(), -f.r, -f.r, f.r * 2, f.r * 2);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      continue;
+    }
     ctx.fillStyle = `rgba(230,240,255,${(.3 + f.r * .25).toFixed(3)})`;
     ctx.fillRect(f.x, f.y, f.r, f.r);
   }
@@ -439,12 +459,20 @@ function frame(now) {
 function drawBG(T, m, dt) {
   setScreen(bx);
   bx.globalCompositeOperation = 'source-over'; bx.globalAlpha = 1;
-  bx.fillStyle = '#01020a'; bx.fillRect(0, 0, W, H);
-  setWorld(bx);
-  const sky = bx.createLinearGradient(0, 0, 0, horizonY);
-  sky.addColorStop(0, '#01020a'); sky.addColorStop(.6, '#05102b'); sky.addColorStop(1, '#0f2350');
-  bx.fillStyle = sky; bx.fillRect(-W, -H, W * 3, horizonY + H + 1);
-  setScreen(bx);   // 星空和极光很远，不随缩放
+  const gS = oy + groundY * zoom, hS = oy + horizonY * zoom;
+  // 天空底图（渐变 + 银河）只在尺寸或地平线变化时重画，平时直接贴图
+  const skyKey = bg.width + 'x' + bg.height + '@' + Math.round(hS);
+  if (skyC.key !== skyKey) {
+    skyC.key = skyKey; skyC.width = bg.width; skyC.height = bg.height;
+    sk.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const sky = sk.createLinearGradient(0, 0, 0, Math.max(1, hS));
+    sky.addColorStop(0, '#01020a'); sky.addColorStop(.6, '#05102b'); sky.addColorStop(1, '#10264f');
+    sk.fillStyle = sky; sk.fillRect(0, 0, W, H);
+    sk.globalCompositeOperation = 'lighter'; sk.drawImage(mwC, 0, 0, W, H);
+    sk.globalCompositeOperation = 'source-over';
+  }
+  bx.drawImage(skyC, 0, 0, W, H);
+  bx.globalCompositeOperation = 'lighter';
   for (const s of stars) {
     bx.fillStyle = `rgba(200,220,255,${(.3 + .3 * Math.sin(time * .03 + s.ph)).toFixed(3)})`;
     bx.fillRect(s.x, s.y, s.r * 1.5, s.r * 1.5);
@@ -477,9 +505,13 @@ function drawBG(T, m, dt) {
   bb.globalCompositeOperation = 'source-over'; bb.globalAlpha = 1; bb.clearRect(0, 0, aw, ah);
   bb.globalCompositeOperation = 'lighter'; bb.globalAlpha = .2;
   for (const o of [-2, -1, 0, 1, 2]) bb.drawImage(aurC, o, 0);
-  bx.globalCompositeOperation = 'lighter';
   bx.imageSmoothingQuality = 'high';
   bx.drawImage(aurB, 0, 0, aw * AS, ah * AS);
+  bx.globalCompositeOperation = 'source-over';
+  // 半分辨率抓一份天空，用来做冰面倒影（倒影本来就是模糊的水光，半分辨率足够）
+  const rw = Math.ceil(W / 2), rh = Math.max(1, Math.ceil(hS / 2));
+  if (refC.width !== rw || refC.height !== rh) { refC.width = rw; refC.height = rh; }
+  rf.drawImage(bg, 0, 0, bg.width, Math.max(1, Math.min(bg.height, Math.ceil(hS * DPR))), 0, 0, rw, rh);
   setWorld(bx);
 
   // 树后光晕
@@ -502,12 +534,21 @@ function drawBG(T, m, dt) {
   const ice = bx.createLinearGradient(0, horizonY, 0, H);
   ice.addColorStop(0, '#132a5a'); ice.addColorStop(.25, '#0a1a3c'); ice.addColorStop(1, '#02060f');
   bx.fillStyle = ice; bx.fillRect(-W, horizonY, W * 3, H * 3);
-  // 倒影：前景画布已是屏幕坐标，按屏幕上的地面线翻转
-  const gS = oy + groundY * zoom, hS = oy + horizonY * zoom;
   setScreen(bx);
   bx.save();
   bx.beginPath(); bx.rect(0, hS, W, H); bx.clip();
-  bx.globalAlpha = .2;
+  // 星河倒影：天空沿地平线翻转，切成细条并轻轻错位，像冰面上微微晃动的水光
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .42;
+  const SH = 4;
+  for (let y = hS; y < H; y += SH) {
+    const src = 2 * hS - y - SH;
+    if (src + SH <= 0) break;
+    const d = y - hS, off = Math.sin(d * .09 - T * 1.4) * (.6 + d * .025);
+    bx.drawImage(refC, 0, Math.max(0, src) / 2, rw, SH / 2, off, y, W, SH);
+  }
+  bx.globalCompositeOperation = 'source-over';
+  // 树的倒影：前景画布已是屏幕坐标，按屏幕上的地面线翻转
+  bx.globalAlpha = .22;
   bx.translate(0, gS * 2); bx.scale(1, -1);
   bx.drawImage(fg, 0, 0, W, H);
   bx.restore();
@@ -569,6 +610,111 @@ function drawBG(T, m, dt) {
   bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .9;
   bx.drawImage(bl1, 0, 0, bw * BS, bh * BS);
   bx.globalAlpha = 1;
+}
+
+// 银河：一条斜跨夜空的星带（密集小星 + 淡紫淡蓝的星云 + 中间一道暗尘带），低处贴近地平线，所以能在冰面上看到倒影
+function buildMilkyWay() {
+  mwC.width = Math.ceil(W * DPR); mwC.height = Math.ceil(H * DPR);
+  mw.setTransform(DPR, 0, 0, DPR, 0, 0); mw.clearRect(0, 0, W, H);
+  const x0 = -W * .1, y0 = horizonY * 1.02, x1 = W * 1.1, y1 = H * .02;
+  const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy), nx = -dy / len, ny = dx / len;
+  const wid = Math.max(W, H) * .07;
+  const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+  mw.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 46; i++) {
+    const u = Math.random(), o = gauss() * wid * .7;
+    const px = x0 + dx * u + nx * o, py = y0 + dy * u + ny * o, r = wid * rnd(.6, 1.4);
+    const col = ['150,120,255', '90,150,255', '255,170,210', '120,200,255'][i % 4];
+    const g = mw.createRadialGradient(px, py, 0, px, py, r);
+    g.addColorStop(0, `rgba(${col},.07)`); g.addColorStop(1, `rgba(${col},0)`);
+    mw.fillStyle = g; mw.fillRect(px - r, py - r, r * 2, r * 2);
+  }
+  for (let i = 0, N = mobile ? 1600 : 3000; i < N; i++) {
+    const u = Math.random(), o = gauss() * wid;
+    const px = x0 + dx * u + nx * o, py = y0 + dy * u + ny * o, sz = Math.random() < .05 ? rnd(1, 1.8) : rnd(.35, .9);
+    const c = Math.random() < .15 ? '255,220,200' : Math.random() < .5 ? '210,225,255' : '255,255,255';
+    mw.fillStyle = `rgba(${c},${rnd(.25, .85).toFixed(2)})`;
+    mw.fillRect(px, py, sz, sz);
+  }
+  mw.globalCompositeOperation = 'destination-out';   // 暗尘带
+  for (let i = 0; i < 26; i++) {
+    const u = Math.random(), o = gauss() * wid * .15;
+    const px = x0 + dx * u + nx * o, py = y0 + dy * u + ny * o, r = wid * rnd(.2, .45);
+    const g = mw.createRadialGradient(px, py, 0, px, py, r);
+    g.addColorStop(0, 'rgba(0,0,0,.45)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    mw.fillStyle = g; mw.fillRect(px - r, py - r, r * 2, r * 2);
+  }
+  mw.globalCompositeOperation = 'source-over';
+}
+
+// 飘落的雪花贴图
+let FLAKE = null;
+function flakeSpr() {
+  if (FLAKE) return FLAKE;
+  const S = 96, g = document.createElement('canvas'); g.width = g.height = S;
+  const x = g.getContext('2d'), c = S / 2, R = S * .44;
+  const gl = x.createRadialGradient(c, c, 0, c, c, R);
+  gl.addColorStop(0, 'rgba(200,225,255,.35)'); gl.addColorStop(1, 'rgba(200,225,255,0)');
+  x.fillStyle = gl; x.fillRect(0, 0, S, S);
+  x.strokeStyle = 'rgba(245,250,255,.95)'; x.lineCap = 'round'; x.lineWidth = S * .035;
+  x.beginPath();
+  for (let k = 0; k < 6; k++) {
+    const a = k * Math.PI / 3, ca = Math.cos(a), sa = Math.sin(a);
+    x.moveTo(c, c); x.lineTo(c + ca * R, c + sa * R);
+    for (const [d, L] of [[.42, .3], [.7, .2]]) {
+      const bx0 = c + ca * R * d, by0 = c + sa * R * d;
+      for (const sg of [-1, 1]) { const b = a + sg * .75; x.moveTo(bx0, by0); x.lineTo(bx0 + Math.cos(b) * R * L, by0 + Math.sin(b) * R * L); }
+    }
+  }
+  x.stroke();
+  FLAKE = g; return g;
+}
+
+// 烟花：树建好后，从两侧地平线升空，在夜空中绽放，带拖尾和末端闪烁
+const FWC = [[255,215,140],[255,150,190],[150,215,255],[200,170,255],[255,255,255],[160,255,215]];
+function drawFireworks(dt, m) {
+  const k = H / 800, hS = oy + horizonY * zoom;
+  if (prog >= 1) {
+    fwT -= dt / 1000;
+    if (fwT <= 0) {
+      fwT = rnd(.9, 2.2);
+      const n = Math.random() < .25 ? 2 : 1;
+      for (let i = 0; i < n; i++) {
+        const side = Math.random() < .5 ? rnd(.05, .28) : rnd(.72, .95);
+        fws.push({ rocket: true, x: side * W, y: hS, vx: rnd(-.5, .5), vy: -rnd(7.5, 9.5) * k, ty: rnd(.06, .3) * H, c: FWC[(Math.random() * FWC.length) | 0], c2: FWC[(Math.random() * FWC.length) | 0], life: 1 });
+      }
+    }
+  }
+  ctx.lineCap = 'round';
+  for (let i = fws.length - 1; i >= 0; i--) {
+    const f = fws[i];
+    const px = f.x, py = f.y;
+    f.x += f.vx * m; f.y += f.vy * m;
+    if (f.rocket) {
+      f.vy += .1 * k * m;
+      ctx.strokeStyle = 'rgba(255,235,200,.9)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(f.x, f.y); ctx.stroke();
+      if (Math.random() < .6 * m) dust.push({ x: f.x, y: f.y, vx: rnd(-.2, .2), vy: rnd(.2, .6), life: .6, s: rnd(1, 2), c: [255,220,170] });
+      if (f.y <= f.ty || f.vy >= -1.2 * k) {
+        fws.splice(i, 1);
+        const N = mobile ? 70 : 110, sp = rnd(2.6, 4) * k, ring = Math.random() < .3;
+        for (let j = 0; j < N; j++) {
+          const a = j / N * TAU + rnd(-.04, .04), v = sp * (ring ? rnd(.92, 1) : Math.cbrt(Math.random()));
+          fws.push({ x: f.x, y: f.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, dec: rnd(.009, .014), c: j % 3 ? f.c : f.c2 });
+        }
+        ctx.globalAlpha = .9;
+        const R = 60 * k;
+        ctx.drawImage(glowSpr(f.c), f.x - R, f.y - R, R * 2, R * 2);
+        ctx.globalAlpha = 1;
+      }
+      continue;
+    }
+    f.vx *= .975 ** m; f.vy = f.vy * .975 ** m + .04 * k * m; f.life -= f.dec * m;
+    if (f.life <= 0) { fws.splice(i, 1); continue; }
+    let al = f.life < .35 ? f.life / .35 * (Math.random() < .5 ? 1 : .25) : 1;
+    ctx.strokeStyle = `rgba(${f.c},${(al * .95).toFixed(3)})`; ctx.lineWidth = 1.6 * (.5 + f.life * .5);
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(f.x, f.y); ctx.stroke();
+  }
 }
 
 // 金色铃铛：一次画成 128px 的高清贴图，金属渐变 + 线框纹 + 高光，之后反复使用
