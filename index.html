@@ -207,6 +207,7 @@ function mkRipple(r, sp) {
 }
 function replay() { introT = 0; landed = false; ftrail = []; flash = 0; zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
 
+const SKIP_INTRO = /[?&]skip/.test(location.search);   // 网址加 ?skip 可跳过开场，直接看成品
 function frame(now) {
   const dt = lastT ? Math.min(now - lastT, 50) : 16.7; lastT = now;
   const m = dt / 16.7, T = now / 1000;
@@ -220,6 +221,7 @@ function frame(now) {
   if (gesture === 'open') zoomT = Math.min(ZMAX, zoomT * Math.exp(.7 * dt / 1000));
   else if (gesture === 'pinch') zoomT = Math.max(ZMIN, zoomT * Math.exp(-.7 * dt / 1000));
   introT += dt / 1000;
+  if (SKIP_INTRO && prog < 1) { introT = 99; prog = 1; landed = true; }
   if (prog < 1 && introT > FALL_SEC + LAND_PAUSE) prog = Math.min(1, prog + dt / 1000 / BUILD_SEC);
   const front = 1.04 - ease(prog) * 1.14;
   const flow = clamp01((prog - .85) / .15);
@@ -507,6 +509,12 @@ function drawBG(T, m, dt) {
   for (const o of [-2, -1, 0, 1, 2]) bb.drawImage(aurC, o, 0);
   bx.imageSmoothingQuality = 'high';
   bx.drawImage(aurB, 0, 0, aw * AS, ah * AS);
+  // 烟花照亮夜空
+  for (const g of fwGlows) {
+    bx.globalAlpha = g.a * g.a * .5;
+    bx.drawImage(glowSpr(g.c), g.x - g.r, g.y - g.r, g.r * 2, g.r * 2);
+  }
+  bx.globalAlpha = 1;
   bx.globalCompositeOperation = 'source-over';
   // 半分辨率抓一份天空，用来做冰面倒影（倒影本来就是模糊的水光，半分辨率足够）
   const rw = Math.ceil(W / 2), rh = Math.max(1, Math.ceil(hS / 2));
@@ -677,7 +685,7 @@ function flakeSpr() {
 // 烟花：树建好后，从两侧地平线升空，在夜空中绽放，带拖尾和末端闪烁
 const FWC = [[255,215,140],[255,150,190],[150,215,255],[200,170,255],[255,255,255],[160,255,215]];
 // 烟花形状：返回每颗火花的方向（长度≈速度比例）、是否用第二种颜色、可选参数
-const FW_SHAPES = ['peony', 'ring', 'double', 'heart', 'star', 'snow', 'tree', 'willow', 'peony', 'heart'];
+const FW_SHAPES = ['peony', 'peony', 'peony', 'double', 'willow', 'willow', 'ring', 'heart', 'star', 'snow', 'tree'];
 function fwShape(shape, N) {
   const out = [], rot = rnd(-.35, .35), R = (x, y) => [x * Math.cos(rot) - y * Math.sin(rot), x * Math.sin(rot) + y * Math.cos(rot)];
   const poly = (pts, n) => {   // 沿折线均匀取点
@@ -714,49 +722,90 @@ function fwShape(shape, N) {
   return out;
 }
 
+let fwGlows = [];   // 烟花炸开时照亮天空（画在背景层，冰面倒影也会跟着亮）
+const EMBER = [255,150,70], HOT = [255,250,235];
+const mixC = (a, b, t) => `${(a[0] + (b[0] - a[0]) * t) | 0},${(a[1] + (b[1] - a[1]) * t) | 0},${(a[2] + (b[2] - a[2]) * t) | 0}`;
+function fwBurst(f, k) {
+  const N = mobile ? 96 : 150, sp = rnd(2.6, 3.6) * Math.min(k, W / 430);
+  const shape = FW_SHAPES[(Math.random() * FW_SHAPES.length) | 0];
+  const willow = shape === 'willow', crackle = !willow && Math.random() < .45, glitter = Math.random() < .5;
+  for (const [dx, dy, c2, o] of fwShape(shape, N)) {
+    const v = sp * (o?.r ?? 1) * rnd(.97, 1.03);
+    fws.push({ x: f.x, y: f.y, vx: dx * v, vy: dy * v, life: 1, dec: (o?.dec ?? rnd(.0085, .012)) * (willow ? 1 : rnd(.9, 1.1)),
+      g: o?.g ?? .45, dr: o?.dr ?? .975, c: willow ? [255,200,120] : c2 ? f.c2 : f.c, willow, crackle: crackle && Math.random() < .5,
+      glit: glitter && Math.random() < .6, tr: [], ph: rnd(0, TAU) });
+  }
+  // 牡丹型再加一圈慢速的内芯，层次更丰富
+  if (shape === 'peony' || shape === 'double') for (let j = 0, M = N / 3 | 0; j < M; j++) {
+    const a = j / M * TAU, v = sp * .38 * rnd(.85, 1);
+    fws.push({ x: f.x, y: f.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, dec: rnd(.011, .015), g: .4, dr: .97, c: HOT, tr: [], glit: true, ph: rnd(0, TAU) });
+  }
+  fwGlows.push({ x: f.x, y: f.y, c: f.c, a: 1, r: (willow ? 260 : 220) * k });
+}
 function drawFireworks(dt, m) {
   const k = H / 800, hS = oy + horizonY * zoom;
   if (prog >= 1) {
     fwT -= dt / 1000;
     if (fwT <= 0) {
-      fwT = rnd(.9, 2.2);
-      const n = Math.random() < .25 ? 2 : 1;
+      fwT = rnd(1.1, 2.4);
+      const n = Math.random() < .3 ? 2 : 1;
       for (let i = 0; i < n; i++) {
-        const side = Math.random() < .5 ? rnd(.05, .28) : rnd(.72, .95);
-        fws.push({ rocket: true, x: side * W, y: hS, vx: rnd(-.5, .5), vy: -rnd(7.5, 9.5) * k, ty: rnd(.06, .3) * H, c: FWC[(Math.random() * FWC.length) | 0], c2: FWC[(Math.random() * FWC.length) | 0], life: 1 });
+        const side = W < H ? (Math.random() < .5 ? rnd(.2, .32) : rnd(.68, .8)) : (Math.random() < .5 ? rnd(.08, .3) : rnd(.7, .92));
+        const c = FWC[(Math.random() * FWC.length) | 0];
+        let c2 = FWC[(Math.random() * FWC.length) | 0]; if (c2 === c) c2 = HOT;
+        fws.push({ rocket: true, x: side * W, y: hS, vx: rnd(-.4, .4), vy: -rnd(7.8, 9.6) * k, ty: rnd(.07, .3) * H, c, c2, tr: [], delay: i * rnd(.25, .6) });
       }
     }
   }
+  for (const g of fwGlows) g.a -= .02 * m;
+  fwGlows = fwGlows.filter(g => g.a > 0);
   ctx.lineCap = 'round';
   for (let i = fws.length - 1; i >= 0; i--) {
     const f = fws[i];
-    const px = f.x, py = f.y;
+    if (f.delay > 0) { f.delay -= dt / 1000; continue; }
+    f.tr.push(f.x, f.y);
+    if (f.tr.length > (f.rocket ? 20 : f.willow ? 24 : 14)) f.tr.splice(0, 2);
     f.x += f.vx * m; f.y += f.vy * m;
     if (f.rocket) {
       f.vy += .1 * k * m;
-      ctx.strokeStyle = 'rgba(255,235,200,.9)'; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(f.x, f.y); ctx.stroke();
-      if (Math.random() < .6 * m) dust.push({ x: f.x, y: f.y, vx: rnd(-.2, .2), vy: rnd(.2, .6), life: .6, s: rnd(1, 2), c: [255,220,170] });
-      if (f.y <= f.ty || f.vy >= -1.2 * k) {
-        fws.splice(i, 1);
-        const N = mobile ? 70 : 110, sp = rnd(2.6, 3.6) * k;
-        const shape = FW_SHAPES[(Math.random() * FW_SHAPES.length) | 0];
-        for (const [dx, dy, c2, o] of fwShape(shape, N)) {
-          const v = sp * (o?.r ?? 1);
-          fws.push({ x: f.x, y: f.y, vx: dx * v, vy: dy * v, life: 1, dec: o?.dec ?? rnd(.009, .013), g: o?.g ?? .45, dr: o?.dr ?? .975, c: shape === 'willow' ? '255,205,120' : c2 ? f.c2 : f.c });
-        }
-        ctx.globalAlpha = .9;
-        const R = 60 * k;
-        ctx.drawImage(glowSpr(f.c), f.x - R, f.y - R, R * 2, R * 2);
-        ctx.globalAlpha = 1;
+      // 上升的火箭：带一条渐隐的火尾 + 摇曳的小火星
+      const t = f.tr, n = t.length / 2;
+      for (let j = 1; j < n; j++) {
+        ctx.strokeStyle = `rgba(255,${200 + j * 2},${150 + j * 4},${(j / n * .7).toFixed(3)})`; ctx.lineWidth = .6 + j / n * 1.6;
+        ctx.beginPath(); ctx.moveTo(t[j * 2 - 2], t[j * 2 - 1]); ctx.lineTo(t[j * 2], t[j * 2 + 1]); ctx.stroke();
       }
+      const s = 9 * k; ctx.drawImage(dotSpr([255,220,160]), f.x - s, f.y - s, s * 2, s * 2);
+      if (Math.random() < .7 * m) fws.push({ x: f.x + rnd(-1, 1), y: f.y, vx: rnd(-.35, .35), vy: rnd(.3, .9), life: .7, dec: rnd(.03, .05), g: .6, dr: .95, c: [255,190,120], tr: [], spark: true, ph: 0 });
+      if (f.y <= f.ty || f.vy >= -1.2 * k) { fws.splice(i, 1); fwBurst(f, k); }
       continue;
     }
     f.vx *= f.dr ** m; f.vy = f.vy * f.dr ** m + .04 * f.g * k * m; f.life -= f.dec * m;
-    if (f.life <= 0) { fws.splice(i, 1); continue; }
-    let al = f.life < .35 ? f.life / .35 * (Math.random() < .5 ? 1 : .25) : 1;
-    ctx.strokeStyle = `rgba(${f.c},${(al * .95).toFixed(3)})`; ctx.lineWidth = 1.6 * (.5 + f.life * .5);
-    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(f.x, f.y); ctx.stroke();
+    if (f.life <= 0) {
+      fws.splice(i, 1);
+      if (f.crackle) for (let j = 0; j < 4; j++) { const a = rnd(0, TAU), v = rnd(.6, 1.4) * k;   // 噼啪碎裂
+        fws.push({ x: f.x, y: f.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .5, dec: rnd(.03, .05), g: .3, dr: .93, c: HOT, tr: [], spark: true, ph: 0 }); }
+      continue;
+    }
+    const L = f.life;
+    // 颜色随温度变化：刚炸开白热 → 本色 → 末尾偏暗红的余烬
+    const col = L > .85 ? mixC(f.c, HOT, (L - .85) / .15) : L < .3 && !f.spark ? mixC(EMBER, f.c, L / .3) : f.c.join();
+    let al = L < .3 ? L / .3 : 1;
+    if (f.glit && L < .55) al *= Math.sin(time * .9 + f.ph * 7) > .2 ? 1 : .15;   // 末段闪烁
+    const t = f.tr, n = t.length / 2, w = (f.spark ? .9 : 1.9) * (.55 + L * .45);
+    for (let j = 1; j < n; j++) {
+      const q = j / n;
+      ctx.strokeStyle = `rgba(${col},${(al * q * q * .85).toFixed(3)})`; ctx.lineWidth = w * (.3 + q * .7);
+      ctx.beginPath(); ctx.moveTo(t[j * 2 - 2], t[j * 2 - 1]); ctx.lineTo(j === n - 1 ? f.x : t[j * 2], j === n - 1 ? f.y : t[j * 2 + 1]); ctx.stroke();
+    }
+    // 发光的火花头
+    const s = (f.spark ? 3.5 : 6.5) * k * (.6 + L * .6);
+    ctx.globalAlpha = al;
+    ctx.drawImage(dotSpr(L > .8 ? HOT : f.c), f.x - s, f.y - s, s * 2, s * 2);
+    if (f.glit && L < .55 && al > .5 && Math.random() < .3) {   // 星芒
+      const r = 5 * k; ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = .7;
+      ctx.beginPath(); ctx.moveTo(f.x - r, f.y); ctx.lineTo(f.x + r, f.y); ctx.moveTo(f.x, f.y - r); ctx.lineTo(f.x, f.y + r); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 }
 
