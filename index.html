@@ -408,7 +408,7 @@ function makeGLX(R) {
   };
   const PT = mkV([3, 2, 1, 4, 1]), VL = mkV([3, 2, 4, 1], true), RB = mkV([2, 1, 4], true), OR = mkV([3, 2, 2, 4]);
   const PD = new Float32Array(11 * 16000), VD = new Float32Array(10 * 12000), VI = new Uint32Array(6 * 12000);
-  const RD = new Float32Array(7 * 3200), RI = new Uint32Array(6 * 3200), OD = new Float32Array(11 * 6 * 80);
+  const RD = new Float32Array(7 * 4000), RI = new Uint32Array(6 * 4000), OD = new Float32Array(11 * 6 * 80);
   let np = 0, nv = 0, ni = 0, nr = 0, nri = 0, no = 0, tex = null, atlasFor = null, AT = [1, 1];
   const cam = U => {
     gl.uniform4f(U.uView, zoom, ox, oy, 0); gl.uniform2f(U.uRes, W, H);
@@ -488,12 +488,12 @@ function makeGLX(R) {
   // 光带：银色主带 + 两条反相交织的金色副带 + 银色发丝；屏幕空间条带，深度取自相机空间
   function ribbon(t0, k) {
     if (HR || t0 >= 1 || k < .01) return;
-    const active = prog < 1, N = mobile ? 260 : 380, cr = Math.cos(rot), sr = Math.sin(rot), wz = 1 / Math.sqrt(zoom);
+    const active = prog < 1, N = mobile ? 480 : 720, cr = Math.cos(rot), sr = Math.sin(rot), wz = 1 / Math.sqrt(zoom);
     for (const s of [0, 1]) {
       const HW = [7.5, 2.6][s], pts = [];
       for (let i = 0; i <= N; i++) {
         const t = t0 + (1 - t0) * i / N; let [x, y, z] = localPath(t);
-        if (s === 1 || s === 2) { const ph = t * 70 - time * .015 + (s === 2 ? Math.PI : 0), rr = 1 + .045 * Math.sin(ph); x *= rr; z *= rr; y += Math.cos(ph) * treeH * .008; }
+        if (s === 1 || s === 2) { const ph = t * 46 - time * .015 + (s === 2 ? Math.PI : 0), rr = 1 + .028 * Math.sin(ph); x *= rr; z *= rr; y += Math.cos(ph) * treeH * .005; }
         else if (s === 3) { const rr = 1 + .022 * Math.sin(t * 113 + 1 - time * .01); x *= rr; z *= rr; y += Math.sin(t * 87) * treeH * .004; }
         else y += Math.sin(t * 50 + time * .02) * 1.2;
         const X = x * cr - z * sr, Z = x * sr + z * cr, [sx, sy] = proj(X, y, Z);
@@ -503,9 +503,12 @@ function makeGLX(R) {
       for (let i = 0; i < pts.length; i++) {
         const [sx, sy, t, Z, pz] = pts[i], A = pts[Math.max(0, i - 1)], Bp = pts[Math.min(pts.length - 1, i + 1)];
         let dx = Bp[0] - A[0], dy = Bp[1] - A[1]; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+        const ax = sx - A[0], ay = sy - A[1], bx = Bp[0] - sx, by = Bp[1] - sy, la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+        const turn = la > 1e-6 && lb > 1e-6 ? Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)))) : 0;
+        const rho = turn > 1e-4 ? (la + lb) * .5 / turn : 1e9;   // 屏幕上的局部曲率半径
         const near = active ? Math.exp(-(t - t0) / .09) : 0;
         const b = (active ? .45 + 1.5 * near : .62 + .16 * Math.sin(t * 9 - time * .02)) * Math.min(1, (t - t0) * 80 + .15) * (s ? .75 : 1) * k;
-        const hw = HW * wz * (.7 + .3 * Math.sin(t * 23 + s * 2 + time * .012)) * (1 + .8 * near) * Math.min(1, (1 - t) * 25 + .3);
+        const hw = Math.min(HW * wz * (.7 + .3 * Math.sin(t * 23 + s * 2 + time * .012)) * (1 + .8 * near) * Math.min(1, (1 - t) * 25 + .3), Math.max(.9, rho * .8));
         for (const sg of [-1, 1]) {
           const q = nr++ * 7; RD[q] = sx - dy * hw * sg; RD[q + 1] = sy + dx * hw * sg; RD[q + 2] = pz; RD[q + 3] = sg; RD[q + 4] = t; RD[q + 5] = b; RD[q + 6] = s + (Z < 0 ? .8 : 0);
         }
@@ -685,7 +688,7 @@ const GPS = [2.4, 3.6, 5.4, 3.2], GPI = [.9, .95, 1, .6];
 let breath = 1;
 // 树形：连续包络 + 十几条螺旋排布、向外下垂的能量枝叶（光绸鼓起的部分）+ 细微起伏。
 // 预先算成 96×96 的半径表，每帧只查表，既省性能又能用更复杂的造型。
-const FTN = 97, FAN = 96, FORM = new Float32Array(FTN * FAN);
+const FTN = 97, FAN = 96, FORM = new Float32Array(FTN * FAN), ENVR = new Float32Array(FTN);
 let branches = [];
 function buildForm() {
   branches = [];
@@ -711,6 +714,14 @@ function buildForm() {
       FORM[i * FAN + j] = env * (1 + n * Math.min(1, t * 4));
     }
   }
+  // 光带盘旋用的平滑半径：不跟随每一层枝叶的凸起和垂尖，上行的圈才是顺滑的螺旋
+  const avg = new Float32Array(FTN);
+  for (let i = 0; i < FTN; i++) { let sm = 0; for (let j = 0; j < FAN; j++) sm += FORM[i * FAN + j]; avg[i] = sm / FAN; }
+  for (let i = 0; i < FTN; i++) {
+    const K = Math.min(9, i, FTN - 1 - i); let sm = 0, w = 0;
+    for (let k = -K; k <= K; k++) { const g = Math.exp(-k * k / 24); sm += avg[i + k] * g; w += g; }
+    ENVR[i] = sm / w;
+  }
 }
 function radiusAt(t, a = 0) {
   const ti = (t < 0 ? 0 : t > 1 ? 1 : t) * (FTN - 1), i0 = ti | 0, i1 = Math.min(FTN - 1, i0 + 1), ft = ti - i0;
@@ -728,8 +739,9 @@ function proj(x, y, z) {   // 透视相机：与 GPU 顶点着色器里的 P3() 
 }
 // 星星的螺旋路径（树的本地坐标，不含自转）：螺距不均匀、半径缓慢起伏、带一点自然摆动
 const pathA = t => TAU * TURNS * (t + .035 * Math.sin(t * 9.3 + .6));
-const pathR = t => radiusAt(t, pathA(t)) * (.97 + .04 * Math.sin(t * 11 + 1)) + 4;   // 星星贴着树体轮廓盘旋，不再在底部外扩成裙摆
-const pathY = t => t * treeH + Math.sin(t * 23) * treeH * .005;
+const envR = t => { const ti = (t < 0 ? 0 : t > 1 ? 1 : t) * (FTN - 1), i0 = ti | 0, i1 = Math.min(FTN - 1, i0 + 1); return treeR * (ENVR[i0] + (ENVR[i1] - ENVR[i0]) * (ti - i0)) * breath; };
+const pathR = t => envR(t) * (1.01 + .02 * Math.sin(t * 7 + 1)) * (1 - .07 * clamp01((t - .8) / .2)) + 3;   // 沿平滑轮廓盘旋：贴着树体、不外扩成裙摆，也不被枝层带出折角
+const pathY = t => t * treeH + Math.sin(t * 23) * treeH * .002;
 const localPath = t => { const a = pathA(t), r = pathR(t); return [Math.cos(a) * r, pathY(t), Math.sin(a) * r]; };
 const ribbonAt = t => { const [x, y, z] = localPath(t), c = Math.cos(rot), s = Math.sin(rot); return [x * c - z * s, y, x * s + z * c]; };
 const rotY = (x, z, an) => { const c = Math.cos(an), s = Math.sin(an); return [x * c - z * s, x * s + z * c]; };
@@ -1806,7 +1818,7 @@ function shedDust(t0) {   // 光带脱落的星尘：越早的轨迹越多地化
 }
 function trailGeo(t0) {
   if (HR || t0 >= 1 || scat > .99) return null;
-  const active = prog < 1, N = mobile ? 220 : 320, L = 6, P = [], nodes = [];
+  const active = prog < 1, N = mobile ? 400 : 560, L = 6, P = [], nodes = [];
   for (let i = 0; i < 2 * 2 * L; i++) P.push(new Path2D());
   const cr = Math.cos(rot), sr = Math.sin(rot);
   for (let s = 0; s < 2; s++) {
@@ -1815,8 +1827,8 @@ function trailGeo(t0) {
       const t = t0 + (1 - t0) * i / N, [lx, ly, lz] = localPath(t);
       let x = lx, y = ly, z = lz;
       if (s) {   // 金色副带：绕着主带做小螺旋，前后交错
-        const ph = t * 70 - time * .015, rr = 1 + .045 * Math.sin(ph);
-        x *= rr; z *= rr; y += Math.cos(ph) * treeH * .008;
+        const ph = t * 46 - time * .015, rr = 1 + .028 * Math.sin(ph);
+        x *= rr; z *= rr; y += Math.cos(ph) * treeH * .005;
       } else y += Math.sin(t * 50 + time * .02) * 1.2;
       const X = x * cr - z * sr, Z = x * sr + z * cr, [sx, sy] = proj(X, y, Z);
       if (prev) {
