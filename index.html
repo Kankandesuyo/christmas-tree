@@ -204,7 +204,15 @@ const HP = HIDE.includes('p'), HV = HIDE.includes('v'), HR = HIDE.includes('r'),
 const DBG = /[?&]fps/.test(location.search) ? document.body.appendChild(document.createElement('div')) : null;
 if (DBG) DBG.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:9;font:11px/1.4 monospace;color:#cde;background:rgba(0,0,0,.5);padding:4px 7px;border-radius:4px;pointer-events:none';
 let fAcc = 0, fN = 0, fPrev = 0, SST = 'FALLING';
-const TILT = 0.2, TURNS = 6.5, BUILD_SEC = 11;
+const TILT = 0.2, TURNS = 6.5;
+// V7 进度拆成四段：星星螺旋上升（ASC）→ 顶部星尘凝聚（COND）→ 星冠完成 → 全树点亮
+const ASC_SEC = 8.4, COND_SEC = 2.2, BUILD_SEC = ASC_SEC + COND_SEC, CROWN_SEC = 2.6, ROTV = .003;
+// 视觉随机数：只给绘制时的懒初始化用（出生曲线控制点、飞散方向），不消耗模拟用的随机序列
+let _vs = (+SEED || 7) * 2654435761 >>> 0;
+const vrand = () => { _vs = _vs + 0x6D2B79F5 | 0; let t = Math.imul(_vs ^ _vs >>> 15, 1 | _vs); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const vrnd = (a, b) => a + vrand() * (b - a);
+// 按真实时间发射：rate 是 60Hz 下每帧的期望数量，30/60/120Hz 每秒发射量一致
+const emitN = (rate, m) => { const n = rate * m, k = n | 0; return k + (Math.random() < n - k ? 1 : 0); };
 
 const PAL = [[232,244,255],[232,244,255],[142,207,255],[190,225,255],[255,255,255],[142,207,255],[184,165,239],[242,212,154],[214,236,255]];
 const ICE = [142,207,255], CHAMP = [242,212,154], LAV = [184,165,239];
@@ -316,12 +324,12 @@ void main() {
   float grain = smoothstep(.8, .97, g) * (dens * 1.4 + .25 * ends * edge * inner);
   vec3 ice = vec3(.24, .52, 1.), lav = vec3(.56, .44, 1.), champ = vec3(1., .74, .42), moon = vec3(.84, .92, 1.);
   vec3 base = mix(ice, mix(lav, champ, .5), warm * .35 + .12 * d1);
-  vec3 col = base * dens * (.13 + .17 * front)
-    + mix(moon, ice, .35) * flowL * (.1 + .12 * front)
+  vec3 col = base * dens * (.05 + .065 * front)
+    + mix(moon, ice, .35) * flowL * (.055 + .065 * front)
     + moon * grain * (.35 + .5 * front)
-    + champ * sheen * dens * .5
-    + mix(moon, champ, .55 + .3 * warm) * fres * dens * .22 * (.3 + .7 * front);
-  o = vec4(col * uK, dens * .09);
+    + champ * sheen * dens * .22
+    + mix(moon, champ, .55 + .3 * warm) * fres * dens * .1 * (.3 + .7 * front);
+  o = vec4(col * uK, dens * .045);
 }`);
   // 螺旋能量轨迹：屏幕空间条带（CPU 给出深度），纤细亮芯 + 半透明流动外层 + 流动高光
   const P_RB = PR(`uniform vec4 uView; uniform vec2 uRes;
@@ -490,7 +498,7 @@ function makeGLX(R) {
     if (HR || t0 >= 1 || k < .01) return;
     const active = prog < 1, N = mobile ? 480 : 720, cr = Math.cos(rot), sr = Math.sin(rot), wz = 1 / Math.sqrt(zoom);
     for (const s of [0, 1]) {
-      const HW = [7.5, 2.6][s], pts = [];
+      const HW = [6.2, 2.4][s], pts = [];
       for (let i = 0; i <= N; i++) {
         const t = t0 + (1 - t0) * i / N; let [x, y, z] = localPath(t);
         if (s === 1 || s === 2) { const ph = t * 46 - time * .015 + (s === 2 ? Math.PI : 0), rr = 1 + .028 * Math.sin(ph); x *= rr; z *= rr; y += Math.cos(ph) * treeH * .005; }
@@ -507,7 +515,7 @@ function makeGLX(R) {
         const turn = la > 1e-6 && lb > 1e-6 ? Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)))) : 0;
         const rho = turn > 1e-4 ? (la + lb) * .5 / turn : 1e9;   // 屏幕上的局部曲率半径
         const near = active ? Math.exp(-(t - t0) / .09) : 0;
-        const b = (active ? .45 + 1.5 * near : .62 + .16 * Math.sin(t * 9 - time * .02)) * Math.min(1, (t - t0) * 80 + .15) * (s ? .75 : 1) * k;
+        const b = (active ? .18 + .3 * Math.exp(-(t - t0) / .3) + 1.5 * near : .22 + .24 * litP + .12 * Math.sin(t * 9 - time * .02)) * Math.min(1, (t - t0) * 80 + .15) * (s ? .75 : 1) * k;
         const hw = Math.min(HW * wz * (.7 + .3 * Math.sin(t * 23 + s * 2 + time * .012)) * (1 + .8 * near) * Math.min(1, (1 - t) * 25 + .3), Math.max(.9, rho * .8));
         for (const sg of [-1, 1]) {
           const q = nr++ * 7; RD[q] = sx - dy * hw * sg; RD[q + 1] = sy + dx * hw * sg; RD[q + 2] = pz; RD[q + 3] = sg; RD[q + 4] = t; RD[q + 5] = b; RD[q + 6] = s + (Z < 0 ? .8 : 0);
@@ -581,9 +589,12 @@ function resize() {
   for (const c of [bg, fg, glc]) { c.width = W * DPR; c.height = H * DPR; }
   bx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   mobile = W * H < 500000;
-  groundY = H * (W < H ? 0.77 : 0.74);   // 横屏时地面抬高，给祝福语留出独立区域
-  treeH = Math.min(groundY - Math.max(H * 0.12, 150), W * 1.3);   // 星星上方至少留出操作提示 + 呼吸空间
-  treeR = Math.min(treeH * 0.36, W * 0.49);
+  const port = W < H;
+  groundY = H * (port ? .79 : .8);   // 地面以下留给礼物和祝福语
+  const top = H * (port ? .1 : .115);   // 星冠上方的呼吸空间（操作提示 4 秒后淡出）
+  treeH = Math.min(groundY - top, port ? W * .48 / .335 : W * 1.3);   // 横屏约 68% 视口高；竖屏受宽度限制，保持树形比例
+  treeR = Math.min(treeH * .39, W * (port ? .47 : .49));
+  CAM_D = treeH * 3.1;   // 相机距离随树体缩放，透视感在各种屏幕上一致
   treeTop = groundY - treeH;
   horizonY = groundY - treeH * 0.05;
   cx = W / 2;
@@ -607,7 +618,10 @@ function ridge(n, base, hmax) {
 function scene() {
   buildForm(); buildVeils();   // 先定树形和薄纱，粒子要贴在上面
   sand = [];
-  for (let i = 0, N = mobile ? 6400 : 12500; i < N; i++) sand.push(newSand(true));
+  // 粒子数随树体面积增加（树更大时星尘密度不被稀释），有上限
+  const areaK = Math.min(mobile ? 1.3 : 1.4, Math.max(1, treeH * treeR / (442 * 159)));
+  PSZ = Math.sqrt(Math.max(1, treeH / 450));
+  for (let i = 0, N = Math.round((mobile ? 6400 : 12500) * areaK); i < N; i++) sand.push(newSand(true));
   dust = [];
   bokeh = [];
   for (let i = 0; i < (mobile ? 4 : 7); i++) bokeh.push({ x: rnd(0, W), y: rnd(0, H), r: rnd(18, 55), vx: rnd(-.15, .15), vy: rnd(-.25, -.05), ph: rnd(0, TAU), c: Math.random() < .3 ? [255,220,160] : [150,195,255] });
@@ -615,14 +629,16 @@ function scene() {
   const OC = [ICE, [232,244,255], LAV, CHAMP];
   const OT = ['crystal', 'pearl', 'hstar', 'flake', 'bell', 'pendant', 'pearl', 'gem', 'crystal', 'flake', 'bow', 'pendant', 'mstar', 'pearl'];
   const BANDS = [[.14, .32, mobile ? 6 : 9, 0], [.32, .64, mobile ? 15 : 22, .6], [.64, .95, mobile ? 13 : 21, .3]];
-  let i = 0;
+  let i = 0, bigN = 0;
   for (const [b0, b1, N, bigP] of BANDS) for (let n = 0, tries = 0; n < N && tries < 500; tries++) {
     const type = OT[i % OT.length], big = type === 'crystal' || type === 'bell' || type === 'hstar';
     // 三档尺寸：中段的大件是视觉焦点（水晶球 / 金铃 / 镂空星），树顶只放小件
-    const tier = big && Math.random() < bigP ? 1.6 : type !== 'pearl' && Math.random() < .4 ? 1.15 : .8;
+    const isBig = big && bigN < (mobile ? 5 : 7) && Math.random() < bigP * 1.2;   // 大件只留少量做视觉焦点
+    const tier = isBig ? 1.75 : type !== 'pearl' && Math.random() < .34 ? 1.06 : .78;
     const t = rnd(b0, b1), a = rnd(0, TAU), kr = rnd(.7, .97), r = radiusAt(t, a) * kr, x = Math.cos(a) * r, y = t * treeH, z = Math.sin(a) * r;
     if (orns.some(q => Math.hypot(q.x - x, q.y - y, q.z - z) < treeR * (.07 + .05 * (q.tier + tier)))) continue;   // 最小间距
-    orns.push({ type, tier, t, a, kr, x, y, z, sz: { bell: 1.05, pearl: .8, gem: .7, mstar: .85, bow: 1.1 }[type] ?? 1,
+    if (isBig) bigN++;
+    orns.push({ type, tier, t, a, kr, x, y, z, bt: helixBt(t, a), br: isBig ? 1 : tier > .9 ? .86 : rnd(.6, .76), sz: { bell: 1.05, pearl: .8, gem: .7, mstar: .85, bow: 1.1 }[type] ?? 1,
       c: type === 'bell' || type === 'mstar' || type === 'hstar' ? CHAMP : type === 'pearl' ? [236,240,250] : (type === 'gem' || type === 'crystal') && Math.random() < .18 ? [196,40,72] : type === 'bow' ? (Math.random() < .5 ? LAV : [255,214,170]) : OC[i % OC.length], ph: rnd(0, TAU) });
     i++; n++;
   }
@@ -658,28 +674,53 @@ function scene() {
   ripples = []; glints = []; sparks = [];
 }
 
-// 粒子预算按角色分配：0 轮廓 35% / 1 体积 25% / 2 流动冰晶 20% / 3 游离星尘 10% / 4 香槟金 7% / 5 高亮星芒 3%
+// 星尘的“经过时刻”：星星沿螺旋经过离这一点最近的位置时，它才开始凝聚——凝聚前沿是一条跟着星星的螺旋，而不是水平的高度线
+const helixBt = (t, a) => { let d = a - pathA(t); d -= Math.round(d / TAU) * TAU; return clamp01(t + d / (TAU * TURNS)); };
+// 星河聚集带：两条螺距较缓的旋臂上星尘密集，相邻处留出深蓝暗区和透光空隙
+const bandD = (t, a) => {
+  let d = a - (TAU * 2.6 * t + 1.3); d -= Math.round(d / Math.PI) * Math.PI;
+  const gap = .5 + .5 * Math.sin(a * 3 + t * 11 + 2) * Math.sin(a * 2 - t * 7);
+  return .24 + .76 * Math.exp(-d * d / .16) * (.3 + .7 * gap);
+};
+// 角色：0 枝叶星尘 / 1 星河体积 / 2 冰晶 / 3 游离 / 4 香槟金 / 5 星芒
+// 形态 kind：0 循环流动（沿树体下行，到底后按同一角色重生）/ 1 枝叶（沿旋臂缓慢外流）/ 2 羽翼（沿羽枝外流）/ 3 薄纱
 const gss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
-function newSand(init) {
-  const q = Math.random(), role = q < .35 ? 0 : q < .6 ? 1 : q < .8 ? 2 : q < .9 ? 3 : q < .97 ? 4 : 5;
-  const t = Math.sqrt(Math.random());
-  // 轮廓与体积粒子有六成聚在沿螺旋盘绕的星尘带上，其余散开，留出透光的空隙
-  const a = role < 2 && Math.random() < .6 ? Math.floor(Math.random() * 6) * TAU / 6 + t * 7 + gss() * .32 : rnd(0, TAU);
-  const k = [rnd(.88, 1.04), .25 + .6 * Math.pow(Math.random(), .7), rnd(.55, 1), rnd(1.05, 1.35), rnd(.45, 1), rnd(.75, 1)][role];
-  // 一部分粒子附着在薄纱和枝叶上，沿着光绸缓缓流动（出生高度固定）
-  const onV = init && veils.length && Math.random() < [.6, .62, .45, 0, .85, 0][role];
-  if (onV) {
-    const vl = role === 1 ? Math.floor(Math.random() * Math.min(veils.length, branches.length)) : Math.floor(Math.random() * veils.length), V = veils[vl], u = Math.random();
-    var VA = { vl, u, vv: role === 1 ? rnd(0, .6) : role === 4 ? rnd(.72, 1) : Math.pow(Math.random(), .6), vk: role === 1 ? rnd(.6, .95) : rnd(.97, 1.03), vs: rnd(.0005, .0013), bt: V.t0 + V.len * u };
+function newSand(init, forceRole) {
+  const q = Math.random(), role = forceRole ?? (q < .5 ? 0 : q < .7 ? 1 : q < .82 ? 2 : q < .88 ? 3 : q < .96 ? 4 : 5);
+  const wings = arms.filter(A => A.wing), r0 = forceRole === undefined ? Math.random() : 1;
+  const p = { role, kind: 0, tw: rnd(0, TAU), v: rnd(.0006, .0014), sp: rnd(.0025, .004), core: 1, fi: 1,
+    c: role === 4 ? CHAMP : role === 1 ? (Math.random() < .3 ? LAV : ICE) : role === 3 ? [200,220,250] : pickCol(),
+    sz: [rnd(.55, 1.1), rnd(.5, 1), rnd(.9, 1.5), rnd(.4, .8), rnd(.6, 1.1), rnd(1.6, 2.4)][role],
+    al: [.95, .7, .9, .45, .8, 1][role], tws: role === 2 ? rnd(.06, .14) : rnd(.03, .08) };
+  const toArm = (A, s, o1, o2) => { p.kind = 1; p.ar = arms.indexOf(A); p.s = s; p.o1 = o1; p.o2 = o2; p.vs = rnd(.00035, .0007); p.t = A.tb; p.k = .95;
+    p.core = .45 + .75 * Math.exp(-(o1 * o1 + o2 * o2) * 2.2); p.bp = A.bp; };
+  if (arms.length && (role === 0 && r0 < .64 || role === 2 && r0 < .6 || role === 4 && r0 < .5 || role === 5 && r0 < .6)) {
+    const A = arms[(Math.random() * arms.length) | 0];
+    if (role === 4) { const an = rnd(0, TAU), rr = rnd(1.2, 2.1); toArm(A, Math.pow(Math.random(), .85), Math.cos(an) * rr, Math.sin(an) * rr); }   // 枝叶边缘的香槟金
+    else if (role === 5) toArm(A, rnd(.45, 1), gss() * .4, gss() * .4);
+    else toArm(A, Math.pow(Math.random(), .85), gss() * (role === 2 ? .6 : .5), gss() * (role === 2 ? .6 : .5));
+  } else if (role === 0 && r0 < .82 && wings.length) {   // 羽翼：成排的羽枝向后、向外舒展
+    const A = wings[(Math.random() * wings.length) | 0];
+    p.kind = 2; p.ar = arms.indexOf(A); p.s = clamp01((Math.floor(Math.random() * 9) + .5) / 9 + gss() * .012); p.side = Math.random() < .5 ? -1 : 1;
+    p.d = Math.random(); p.o1 = gss() * .5; p.vs = rnd(.0006, .0012); p.t = A.tb; p.k = 1; p.bp = A.bp; p.core = .7 + .3 * Math.random();
+  } else if (role === 1 && init && veils.length && r0 < .16) {   // 少量星尘附着在薄纱上，让薄纱只剩细碎的光
+    const vl = Math.floor(Math.random() * veils.length), V = veils[vl], u = Math.random();
+    Object.assign(p, { kind: 3, vl, u, vv: Math.pow(Math.random(), .6), vk: rnd(.97, 1.03), vs: rnd(.0005, .0013), bt: V.t0 + V.len * u, k: 1, bp: V.t0 * 6.3 + V.a0 * 2 });
   }
-  const c = role === 4 ? CHAMP : role === 1 ? (Math.random() < .3 ? LAV : ICE) : role === 3 ? [200,220,250] : pickCol();
-  return { t, bt: t, a, k, role, v: rnd(.0006, .0014), sp: rnd(.0025, .004), c,
-    sz: [rnd(.6, 1.15), rnd(.5, 1), rnd(.9, 1.6), rnd(.4, .8), rnd(.6, 1.1), rnd(1.6, 2.4)][role],
-    al: [.95, .6, .85, .45, .8, 1][role], tw: rnd(0, TAU), tws: role === 2 ? rnd(.06, .14) : rnd(.03, .08), ...(onV ? VA : {}) };
+  if (p.kind === 0) {
+    let t = Math.sqrt(Math.random()), a = rnd(0, TAU);
+    if (role === 1) for (let n = 0; n < 14 && Math.random() > bandD(t, a); n++) { t = Math.sqrt(Math.random()); a = rnd(0, TAU); }
+    if (role === 4) a = pathA(t) + gss() * .2;
+    p.t = t; p.a = a;
+    p.k = role === 4 ? pathR(t) / Math.max(1, radiusAt(t, a)) * rnd(.96, 1.05) : [rnd(.9, 1.04), .25 + .6 * Math.pow(Math.random(), .7), rnd(.6, 1.02), rnd(1.05, 1.35), 1, rnd(.75, 1)][role];
+    p.bp = t * 6.3 + Math.cos(a) * 2.1 + Math.sin(a) * 1.3;
+  }
+  if (p.kind !== 3) p.bt = p.kind === 0 ? helixBt(p.t, p.a) : arms[p.ar].bt;
+  return p;
 }
 const _ns = newSand;
-newSand = init => { const p = _ns(init); p.spr = dotSpr(p.c);
-  p.gt = p.role === 5 ? (Math.random() < .45 ? 2 : 1) : p.role === 2 || (p.role === 0 && p.vv > .78) ? 1 : p.role === 3 || p.role === 4 ? 3 : 0;
+newSand = (init, forceRole) => { const p = _ns(init, forceRole); p.spr = dotSpr(p.c);
+  p.gt = p.role === 5 ? (Math.random() < .45 ? 2 : 1) : p.role === 2 ? 1 : p.role === 3 || p.role === 4 ? 3 : 0;
   p.gb = p.gt === 0 ? .25 + 1.1 * Math.pow(Math.random(), 2.2) : .6 + .6 * Math.random();
   return p; };
 const GPS = [2.4, 3.6, 5.4, 3.2], GPI = [.9, .95, 1, .6];
@@ -689,7 +730,8 @@ let breath = 1;
 // 树形：连续包络 + 十几条螺旋排布、向外下垂的能量枝叶（光绸鼓起的部分）+ 细微起伏。
 // 预先算成 96×96 的半径表，每帧只查表，既省性能又能用更复杂的造型。
 const FTN = 97, FAN = 96, FORM = new Float32Array(FTN * FAN), ENVR = new Float32Array(FTN);
-let branches = [];
+let branches = [], arms = [], PSZ = 1;
+const NSP = 14;
 function buildForm() {
   branches = [];
   const NB = 21;
@@ -700,7 +742,7 @@ function buildForm() {
   for (let i = 0; i < FTN; i++) {
     const t = i / (FTN - 1);
     // 包络：细长的树冠尖顶，中段饱满，底部微收
-    const env = Math.pow(t, .74) * (1 + .05 * Math.sin(t * Math.PI * .9)) * (t < .1 ? .85 + 1.5 * t : 1);
+    const env = Math.pow(t, .66) * (1 + .07 * Math.sin(t * Math.PI)) * (t < .1 ? .85 + 1.5 * t : 1) * (1 + .04 * clamp01((t - .7) / .3));
     for (let j = 0; j < FAN; j++) {
       const a = j / FAN * TAU;
       let n = -.035 + .045 * Math.sin(3 * a + 5.3 * t + 1.1) + .035 * Math.sin(5 * a - 8.7 * t + 2.3) + .02 * Math.sin(9 * a + 13.1 * t + .7);
@@ -722,6 +764,27 @@ function buildForm() {
     for (let k = -K; k <= K; k++) { const g = Math.exp(-k * k / 24); sm += avg[i + k] * g; w += g; }
     ENVR[i] = sm / w;
   }
+  // 星尘枝叶：从树心向外舒展、带旋臂弯曲和末端下垂的能量曲线；约三成是向外延展的羽翼
+  arms = [];
+  const NA = mobile ? 30 : 44;
+  for (let i = 0; i < NA; i++) {
+    const tb = .07 + .88 * (i + rnd(.15, .85)) / NA, ab = i * 2.39996 + rnd(-.3, .3);
+    const wing = tb > .28 && tb < .9 && Math.random() < .3;
+    const rb = radiusAt(tb, ab) / breath, curl = rnd(.35, .7), droop = rnd(.025, .055) * (.6 + .6 * tb), ext = wing ? rnd(1.03, 1.13) : rnd(.86, 1);
+    const Pp = new Float32Array(NSP * 3), Tt = new Float32Array(NSP * 3), N1 = new Float32Array(NSP * 3), N2 = new Float32Array(NSP * 3);
+    for (let k = 0; k < NSP; k++) {
+      const u = k / (NSP - 1), a = ab + curl * u * (.6 + .4 * u), r = rb * (.18 + (ext - .18) * Math.pow(u, .85));
+      Pp[k * 3] = Math.cos(a) * r; Pp[k * 3 + 1] = (tb - .012 * Math.sin(Math.PI * u) + droop * u * u) * treeH; Pp[k * 3 + 2] = Math.sin(a) * r;
+    }
+    for (let k = 0; k < NSP; k++) {
+      const a0 = Math.max(0, k - 1) * 3, a1 = Math.min(NSP - 1, k + 1) * 3, o = k * 3;
+      let tx = Pp[a1] - Pp[a0], ty = Pp[a1 + 1] - Pp[a0 + 1], tz = Pp[a1 + 2] - Pp[a0 + 2]; const L = Math.hypot(tx, ty, tz) || 1; tx /= L; ty /= L; tz /= L;
+      let sx = tz, sz = -tx; const SL = Math.hypot(sx, sz) || 1; sx /= SL; sz /= SL;   // 水平侧向
+      const nx = sz * ty, ny = sx * tz - sz * tx, nz = -sx * ty, NL = Math.hypot(nx, ny, nz) || 1;
+      Tt[o] = tx; Tt[o + 1] = ty; Tt[o + 2] = tz; N2[o] = sx; N2[o + 1] = 0; N2[o + 2] = sz; N1[o] = nx / NL; N1[o + 1] = ny / NL; N1[o + 2] = nz / NL;
+    }
+    arms.push({ tb, ab, wing, P: Pp, T: Tt, N1, N2, w0: .012, w1: wing ? .036 : .07, fb: rnd(.11, .19), bt: helixBt(tb, ab), bp: tb * 6.3 + Math.cos(ab) * 2.1 + Math.sin(ab) * 1.3 });
+  }
 }
 function radiusAt(t, a = 0) {
   const ti = (t < 0 ? 0 : t > 1 ? 1 : t) * (FTN - 1), i0 = ti | 0, i1 = Math.min(FTN - 1, i0 + 1), ft = ti - i0;
@@ -730,7 +793,7 @@ function radiusAt(t, a = 0) {
   const r0 = FORM[i0 * FAN + j0] * (1 - fa) + FORM[i0 * FAN + j1] * fa, r1 = FORM[i1 * FAN + j0] * (1 - fa) + FORM[i1 * FAN + j1] * fa;
   return treeR * (r0 + (r1 - r0) * ft) * breath;
 }
-const CAM_D = 1400, CT = Math.cos(Math.atan(TILT)), ST = Math.sin(Math.atan(TILT));
+let CAM_D = 1400; const CT = Math.cos(Math.atan(TILT)), ST = Math.sin(Math.atan(TILT));
 let PZ = 0;
 function proj(x, y, z) {   // 透视相机：与 GPU 顶点着色器里的 P3() 完全一致
   const yc = y - treeH * .55, y2 = yc * CT - z * ST, z2 = yc * ST + z * CT, sc = CAM_D / (CAM_D + z2);
@@ -782,15 +845,16 @@ let gesture = 'none';
 let scat = 0, scatT = /[?&]scat/.test(location.search) ? 1 : 0;
 function scatVec(p, x, y) {   // 每个粒子一个飞散方向：从树心向外 + 随机扰动
   const dx = x - cx, dy = y - (treeTop + treeH * .55);
-  const a = Math.atan2(dy, dx) + rnd(-.9, .9), M = Math.max(W, H) * rnd(.25, .85);
-  p.ex = Math.cos(a) * M; p.ey = Math.sin(a) * M * .8 - H * rnd(0, .15); p.dl = Math.random() * .35;
+  const a = Math.atan2(dy, dx) + vrnd(-.9, .9), M = Math.max(W, H) * vrnd(.25, .85);
+  p.ex = Math.cos(a) * M; p.ey = Math.sin(a) * M * .8 - H * vrnd(0, .15); p.dl = vrand() * .35;
 }
 const scatK = p => { const u = clamp01(scat * 1.35 - p.dl); return u * u * (3 - 2 * u); };
 const setWorld = c => c.setTransform(DPR * zoom, 0, 0, DPR * zoom, DPR * ox, DPR * oy);
 const setScreen = c => c.setTransform(DPR, 0, 0, DPR, 0, 0);
-let rot = 0, rotV = 0.004, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
+let rot = 0, rotV = ROTV, drag = false, lastX = 0, time = 0, prog = 0, lastT = 0, rippleT = 0;
 const ease = x => 1 - Math.pow(1 - x, 1.4);
-const PROG_ARR = 1 - Math.pow(1 - 1 / 1.16, 1 / 1.4);   // 星星抵达树顶时的构建进度
+const starE = x => 1 - Math.pow(1 - Math.pow(x, 1.2), 2.2);   // 起步渐快、到顶减速至 0
+let ascP = 0, litP = 0, crownP = 0, condP = 0;
 // 开场：先有一颗星从天上落到地面，溅起光和涟漪，再沿螺旋往上把树建出来
 const FALL_SEC = 2.6, LAND_PAUSE = 1.6;
 let introT = 0, landed = false, ftrail = [], flash = 0, landX = 0, landY = 0;
@@ -807,28 +871,25 @@ function mkRipple(r, sp) {
   for (let i = 0, N = mobile ? 110 : 170; i < N; i++) pts.push([rnd(0, TAU), rnd(.3, 1)]);
   ripples.push({ r, sp, life: 1, pts });
 }
-function replay() { crownT = -1; crownBurst = false; vortex = []; pulses = []; introT = 0; landed = false; ftrail = []; wake = []; flash = 0; starPrev = null; starVX = starVY = 0; zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
+function replay() { crownT = -1; crownBurst = false; vortex = []; pulses = []; sparks = []; dust = []; glints = []; introT = 0; landed = false; ftrail = []; wake = []; flash = 0; starPrev = null; starVX = starVY = 0; zoomT = 1; fxT = fyT = null; prog = 0; lastT = 0; document.body.classList.remove('on'); scene(); }
 
 // ?t= 快进：按与 frame() 相同的每帧规则，把时间、旋转、星尘沿薄纱/螺旋的流动和重生、核心星云推进到目标时刻
 function ffwd(sec) {
-  const N = sec * 60, s = sec - FALL_SEC - LAND_PAUSE, B = BUILD_SEC;
-  // flow = clamp01((prog - .85) / .15) 随构建线性上升；F = 对 flow 的逐帧积分（等效“满流速”帧数）
-  const F = 60 * (s <= .85 * B ? 0 : s <= B ? Math.pow(s - .85 * B, 2) / (.3 * B) : .075 * B + (s - B));
+  const N = sec * 60, sB = sec - FALL_SEC - LAND_PAUSE, B = BUILD_SEC;
+  // flow = clamp01((prog - .85) / .15)；F = 对 flow 的逐帧积分（等效“满流速”帧数）
+  const F = 60 * (sB <= .85 * B ? 0 : sB <= B ? Math.pow(sB - .85 * B, 2) / (.3 * B) : .075 * B + (sB - B));
   time = N;
-  if (isNaN(ROT0)) rot = .004 * 60 * Math.max(0, s);
+  if (isNaN(ROT0)) rot = ROTV * 60 * Math.max(0, sB);
   for (let i = 0; i < sand.length; i++) {
     let p = sand[i];
-    const V = p.vl !== undefined ? veils[p.vl] : null;
-    if (V) { p.u = (p.u + p.vs * (.25 * N + .75 * F)) % 1; p.t = V.t0 + V.len * p.u; continue; }
+    if (p.kind === 1) { p.s = (p.s + p.vs * (.2 * N + .8 * F)) % 1; continue; }
+    if (p.kind === 2) { p.d = (p.d + p.vs * (.2 * N + .8 * F)) % 1; continue; }
+    if (p.kind === 3) { p.u = (p.u + p.vs * (.25 * N + .75 * F)) % 1; p.t = veils[p.vl].t0 + veils[p.vl].len * p.u; continue; }
     p.a += p.sp * (.3 * N + .7 * F);
     for (let f = F; f > 0;) {
       const st = Math.min(f, 3); f -= st;
       p.t += p.v * (.6 + p.t) * st * (p.role === 2 ? 1.6 : 1);
-      if (p.t >= 1) {
-        const ex = p.ex, ey = p.ey, dl = p.dl;
-        p = sand[i] = newSand(false); if (ex !== undefined) Object.assign(p, { ex, ey, dl });
-        p.fi = Math.min(1, f * .015); p.a += p.sp * f;
-      }
+      if (p.t >= 1) { p = sand[i] = newSand(false, p.role); p.fi = Math.min(1, f * .015); p.a += p.sp * f; }
     }
   }
   for (const q of core) { q.t = .08 + ((((q.t - .08 - q.v * N) % .9) + .9) % .9); }
@@ -836,14 +897,75 @@ function ffwd(sec) {
 
 const SKIP_INTRO = /[?&]skip/.test(location.search);   // 网址加 ?skip 可跳过开场，直接看成品
 // 调试（仅 ?seed= 时）：给自动化测试读取模拟状态、手动驱动帧
-if (SEED !== undefined) window.__sim = { get sand() { return sand; }, get time() { return time; }, get rot() { return rot; }, get introT() { return introT; }, get prog() { return prog; }, frame: n => frame(n) };
+if (SEED !== undefined) window.__sim = { get sand() { return sand; }, get time() { return time; }, get rot() { return rot; }, get introT() { return introT; }, get prog() { return prog; }, get arms() { return arms; }, get orns() { return orns; }, frame: n => frame(n) };
+// ---------- 模拟：所有粒子的生成、运动与生命周期都在这里推进；绘制阶段只读状态，不再生成随机粒子 ----------
+let strail = [];
+function simulate(dt, m, F) {
+  const { tS, flow, stX, stY, lx, ly } = F;
+  // ① 永久结构粒子沿枝叶 / 羽翼 / 薄纱缓慢流动；循环流动粒子沿树体下行，到底后按同一角色在新位置重生
+  const fl = .2 + .8 * flow;
+  for (let i = 0; i < sand.length; i++) {
+    const p = sand[i];
+    if (p.kind === 1) { p.s += p.vs * fl * m; if (p.s > 1) p.s -= 1; }
+    else if (p.kind === 2) { p.d += p.vs * fl * m; if (p.d > 1) p.d -= 1; }
+    else if (p.kind === 3) { const V = veils[p.vl]; p.u += p.vs * (.25 + .75 * flow) * m; if (p.u > 1) p.u -= 1; p.t = V.t0 + V.len * p.u; }
+    else {
+      p.t += p.v * (.6 + p.t) * flow * m * (p.role === 2 ? 1.6 : 1); p.a += p.sp * (.3 + .7 * flow) * m;
+      if (p.t >= 1) { const q = sand[i] = newSand(false, p.role); if (p.ex !== undefined) { q.ex = p.ex; q.ey = p.ey; q.dl = p.dl; } q.fi = 0; continue; }
+    }
+    if (p.fi < 1) p.fi = Math.min(1, p.fi + .015 * m);
+  }
+  for (const q of core) { q.t -= q.v * m; if (q.t < .08) q.t = .98; }
+  for (const h of heads) { h.t += .0007 * m; if (h.t > 1) h.t -= 1; }
+  // ② 中尾迹：星星身后不断甩出冰晶与星尘，随后扩散、分裂
+  if (SST === 'ASCENDING' && scat < .5) for (let n = emitN(mobile ? 7 : 12, m); n > 0; n--) wake.push(newWake(tS));
+  stepWake(m);
+  // 光带较早的部分沉淀为星尘
+  if (!HR && (prog < 1 ? tS : 0) < 1 && scat < .99) shedDust(prog < 1 ? tS : 0, m);
+  for (let i = dust.length - 1; i >= 0; i--) { const q = dust[i]; q.x += q.vx * m; q.y += q.vy * m; q.life -= .012 * m; if (q.life <= 0) dust.splice(i, 1); }
+  // ③ 星冠诞生后，能量沿树体内部向上传递
+  if (prog >= 1) for (let n = emitN(crownT >= 0 && crownT < 1.2 ? .5 : .03, m); n > 0; n--) pulses.push({ t: 1, a: rnd(0, TAU), k: rnd(.2, .55) });
+  for (let i = pulses.length - 1; i >= 0; i--) { const q = pulses[i]; q.t -= (crownT < 1.2 ? .012 : .0035) * m; q.a += .02 * m; if (q.t <= .02) pulses.splice(i, 1); }
+  if (prog > .3) for (let n = emitN(.2, m); n > 0; n--) glints.push({ t: rnd(Math.max(.05, F.front), 1), a: rnd(0, TAU), k: rnd(.5, 1), life: 0 });
+  for (let i = glints.length - 1; i >= 0; i--) { glints[i].life += .03 * m; if (glints[i].life >= 1) glints.splice(i, 1); }
+  // ④ 落地后的能量漩涡
+  if (landed && prog < .06) for (let n = emitN(.9, m); n > 0; n--) for (let k = 0; k < 3; k++)
+    vortex.push({ an: rnd(0, TAU), rad: treeR * rnd(.35, .8), h: rnd(0, treeH * .02), c: Math.random() < .3 ? CHAMP : [190,225,255] });
+  for (let i = vortex.length - 1; i >= 0; i--) { const v = vortex[i]; v.rad *= .975 ** m; v.an += .05 * m * (1 + 30 / (v.rad + 10)); v.h += .25 * m; if (v.rad < 3) vortex.splice(i, 1); }
+  // ⑤ 星星的事件：坠落拖尾、触地、上升火花、星冠汇聚
+  if (introT < FALL_SEC) {
+    ftrail.push([stX, stY, introT]); while (ftrail.length && introT - ftrail[0][2] > .55) ftrail.shift();
+    for (let n = emitN(1, m); n > 0; n--) sparks.push({ x: stX, y: stY, vx: rnd(-.6, .6), vy: rnd(-.6, .4), life: rnd(.5, .9), c: Math.random() < .4 ? CHAMP : [220,236,255] });
+  } else if (!landed) {
+    landed = true; flash = 1; landX = lx; landY = ly; ftrail = []; SFX.chime();
+    for (let i = 0; i < 130; i++) { const a = rnd(Math.PI, TAU), v = rnd(1, 5); sparks.push({ x: lx, y: ly, vx: Math.cos(a) * v, vy: Math.sin(a) * v * .8, life: 1, c: Math.random() < .3 ? CHAMP : [215,235,255] }); }
+    for (let i = 0; i < 60; i++) sparks.push({ x: lx + rnd(-12, 12), y: ly, vx: rnd(-1.3, 1.3), vy: -rnd(2, 6), life: rnd(.8, 1.2), c: [232,244,255] });
+    mkRipple(4, treeR * .016); mkRipple(2, treeR * .011); mkRipple(1, treeR * .007);
+  }
+  if (prog > 0 && ascP < 1) for (let n = emitN(2, m); n > 0; n--)
+    sparks.push({ x: stX, y: stY, vx: rnd(-.7, .7), vy: rnd(.2, 1.2), life: rnd(.4, .8), c: Math.random() < .4 ? CHAMP : [220,236,255] });
+  if (crownT >= 0) {
+    if (crownT < 1) for (let n = emitN(3, m); n > 0; n--) {
+      const an = rnd(0, TAU), rr = rnd(40, 120);
+      sparks.push({ x: stX + Math.cos(an) * rr, y: stY + Math.sin(an) * rr, vx: -Math.cos(an) * rr / 45, vy: -Math.sin(an) * rr / 45 - .6, life: .6, c: Math.random() < .4 ? CHAMP : [232,244,255] });
+    }
+    if (crownT > 1 && !crownBurst) { crownBurst = true; burst(stX, stY); }
+  }
+  for (let i = sparks.length - 1; i >= 0; i--) { const k = sparks[i]; k.x += k.vx * m; k.y += k.vy * m; k.vy += .04 * m; k.vx *= .98 ** m; k.life -= .015 * m; if (k.life <= 0) sparks.splice(i, 1); }
+  if (starPrev) { starVX += ((stX - starPrev[0]) / m - starVX) * Math.min(1, .2 * m); starVY += ((stY - starPrev[1]) / m - starVY) * Math.min(1, .2 * m); }
+  starPrev = [stX, stY];
+  for (let i = waves.length - 1; i >= 0; i--) { waves[i].life -= .012 * m; if (waves[i].life <= 0) waves.splice(i, 1); }
+  for (const bk of bokeh) { bk.x += bk.vx * m; bk.y += bk.vy * m; if (bk.y < -60) { bk.y = H + 60; bk.x = rnd(0, W); } }
+  for (const f of snow) { f.y += f.v * m; f.w += .02 * m; f.x += Math.sin(f.w) * .35 * m; if (f.flake) f.rot += f.vr * m; if (f.y > H + 30) { f.y = -30; f.x = rnd(0, W); } }
+}
+
 function frame(now) {
   if (DBG) { if (fPrev) { fAcc += now - fPrev; fN++; } fPrev = now;
     if (fN >= 30) { DBG.textContent = `${(fAcc / fN).toFixed(1)} ms/帧 · ${(1000 * fN / fAcc).toFixed(0)} fps · ${GLX ? 'WebGL2 ' + (GLX.hdr ? 'HDR' : '8bit') : 'Canvas 2D'} · ${SST}`; fAcc = fN = 0; } }
   const dt = FREEZE ? 0 : lastT ? Math.max(0, Math.min(now - lastT, 50)) : 16.7; lastT = Math.max(lastT, now);   // 时间戳回退时不倒带
   const m = dt / 16.7, T = FREEZE ? 0 : now / 1000;
   time += m;
-  if (!drag) rotV += (0.004 - rotV) * 0.02 * m;
+  if (!drag) rotV += (ROTV - rotV) * (1 - Math.pow(.98, m));
   if ((prog > 0 && !FREEZE) || drag) rot += rotV * m;   // 星星落地停顿时不转，落点保持稳定；?freeze 时也不转，便于复现画面
   zoom += (zoomT - zoom) * Math.min(1, .1 * m);
   fx += ((fxT ?? cx) - fx) * Math.min(1, .08 * m);
@@ -853,44 +975,68 @@ function frame(now) {
   else if (gesture === 'pinch') { zoomT = Math.max(ZMIN, zoomT * Math.exp(-.4 * dt / 1000)); if (scatT !== 0) { scatT = 0; SFX.whoosh(false); } }
   scat += (scatT - scat) * Math.min(1, (scatT > scat ? .025 : .018) * m);
   if (Math.abs(scat - scatT) < .001) scat = scatT;
-  if (SEED !== undefined) window.__st = { scat, scatT, prog, zoom, rot, crownT, introT, veils: veils.length, garland: garland.length };
   breath = 1 + .012 * Math.sin(time * .012);
   if (!FREEZE) introT += dt / 1000;
   if (JUMP >= 0) {
     introT = JUMP; JUMP = -1; wakeWarm = true; landed = introT > FALL_SEC; if (landed) { landX = cx; landY = groundY; }
-    prog = clamp01((introT - FALL_SEC - LAND_PAUSE) / BUILD_SEC);
-    crownT = introT - FALL_SEC - LAND_PAUSE - BUILD_SEC * PROG_ARR; if (crownT < 0) crownT = -1;
+    const bT = introT - FALL_SEC - LAND_PAUSE;
+    prog = clamp01(bT / BUILD_SEC);
+    crownT = bT >= ASC_SEC ? bT - ASC_SEC : -1;
     if (crownT > 2.5) crownBurst = true;   // 星冠礼花早已放完
     ffwd(introT);
   }
   if (crownT >= 0 && !FREEZE) crownT += dt / 1000;
   if (SKIP_INTRO && prog < 1) { introT = 99; prog = 1; landed = true; crownT = 99; crownBurst = true; }
   if (prog < 1 && !FREEZE && introT > FALL_SEC + LAND_PAUSE) { prog = Math.min(1, prog + dt / 1000 / BUILD_SEC); }
-  const front = 1 - ease(prog) * 1.16;
-  if (crownT < 0 && prog > 0 && front <= 0) { crownT = 0; SFX.chime(true); }   // 星星抵达树顶 → 星冠诞生，顶部星尘随之凝聚完成
+  // 四个进度：星星螺旋上升 ascP、星尘凝聚前沿 front / condP、星冠完成 crownP、全树点亮 litP
+  const buildT = prog * BUILD_SEC;
+  ascP = prog >= 1 ? 1 : clamp01(buildT / ASC_SEC);
+  const tS = 1 - starE(ascP);
+  const front = tS - .18 * clamp01((buildT - ASC_SEC) / COND_SEC);
+  condP = clamp01(1 - front / 1);
+  if (crownT < 0 && ascP >= 1 && prog > 0) { crownT = 0; SFX.chime(true); }   // 星星抵达树顶 → 星冠开始诞生，顶部星尘继续凝聚
+  crownP = crownT < 0 ? 0 : clamp01(crownT / CROWN_SEC);
+  litP = crownT < 1 ? 0 : clamp01((crownT - 1) / 2.9);
   const flow = clamp01((prog - .85) / .15);
   document.documentElement.dataset.renderer = GLX ? 'webgl2' : 'canvas2d';
-  SST = introT < FALL_SEC ? 'FALLING' : introT < FALL_SEC + .4 ? 'IMPACT' : prog <= 0 ? 'CHARGING' : prog < 1 ? 'ASCENDING' : crownT < 2.6 ? 'CROWN' : 'IDLE';
+  SST = introT < FALL_SEC ? 'FALLING' : introT < FALL_SEC + .4 ? 'IMPACT' : prog <= 0 ? 'CHARGING' : ascP < 1 ? 'ASCENDING' : crownT < CROWN_SEC ? 'CROWN' : 'IDLE';
+  if (SEED !== undefined) window.__st = { scat, scatT, prog, ascP, condP, crownP, litP, zoom, rot, crownT, introT, SST, veils: veils.length, arms: arms.length, sand: sand.length, wake: wake.length, sparks: sparks.length, dust: dust.length };
 
-  // ---------- 前景：树 ----------
+  // 星星此刻的位置与大小（纯计算）
+  const [lx, ly] = proj(...ribbonAt(1));
+  const SZ0 = treeH * .028, grow = prog >= 1 ? 1 : clamp01((.12 - front) / .22), gE = grow * grow * (3 - 2 * grow);
+  let stX, stY, stR = SZ0 * (1 + .45 * gE), energy = 0;
+  if (introT < FALL_SEC) {   // 第一幕：从远处划着弧线加速坠落
+    const k = introT / FALL_SEC, e = k * k, x0 = cx + W * .42, y0 = treeTop - H * .22;
+    stX = x0 + (lx - x0) * k + Math.sin(k * Math.PI) * W * .05; stY = y0 + (ly - y0) * e;
+  } else {   // 第四幕：沿螺旋上升；到顶后停在树冠，轻轻上浮几个像素
+    const [x, y, z] = ribbonAt(prog >= 1 ? 0 : tS), Pp = proj(x, y, z);
+    stX = Pp[0]; stY = Pp[1] - 6 * gE; stR *= .9 + .1 * Pp[2];
+    if (prog === 0) { energy = clamp01((introT - FALL_SEC) / LAND_PAUSE); stR *= 1 + .1 * energy * Math.sin(introT * 7); }   // 落地后积蓄能量
+  }
+  if (crownT >= 0) energy = crownT > 1 && crownT < CROWN_SEC ? Math.sin((crownT - 1) / 1.6 * Math.PI) : 0;
+
+  if (wakeWarm) { wakeWarm = false; if (SST === 'ASCENDING') for (let k = 90; k > 0; k--) { for (let j = 0; j < 9; j++) wake.push(newWake(Math.min(1, tS + k * .0016))); stepWake(1); } }   // ?t 跳转时补出已有的尾迹
+  if (m > 0) simulate(dt, m, { tS, front, flow, stX, stY, lx, ly });
+  if (crownT > CROWN_SEC && !document.body.classList.contains('on')) document.body.classList.add('on');   // 星冠完成 → 祝福语
+
+  // ================= 绘制（只读状态） =================
   setScreen(ctx);
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = `rgba(0,0,0,${Math.min(1, FREEZE ? 1 : .5 * m).toFixed(3)})`;
+  ctx.fillStyle = `rgba(0,0,0,${(FREEZE ? 1 : 1 - Math.pow(.5, m)).toFixed(3)})`;
   ctx.fillRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter';
   drawFireworks(dt, m);
   setWorld(ctx);
 
-  // 星星此刻的位置（只用于画星星本身和轨迹亮度）；粒子的出生点在下面按各自记录的出生参数计算
-  const tS = clamp01(front);
   const born = tt => prog >= 1 ? 1 : clamp01((tt - front) / 0.16);
   const cr = Math.cos(rot), sr = Math.sin(rot);
-  // 粒子诞生：从“星星经过这一高度时”的位置出发（固定记录），先沿轨迹切线甩出，再弯向自己的目标位置
+  // 粒子诞生：从“星星经过时”的位置出发，先沿轨迹切线甩出，再弯向自己的目标位置（长尾迹：能量凝聚成树）
   const fromBirth = (p, x, y, z, d) => {
     if (d >= 1) return [x, y, z];
     if (p.bx === undefined) {
       const B = localPath(p.bt ?? p.t), N = localPath(Math.max(0, (p.bt ?? p.t) - .006));
-      const dx = N[0] - B[0], dy = N[1] - B[1], dz = N[2] - B[2], L = Math.hypot(dx, dy, dz) || 1, sp = treeR * rnd(.12, .35);
+      const dx = N[0] - B[0], dy = N[1] - B[1], dz = N[2] - B[2], L = Math.hypot(dx, dy, dz) || 1, sp = treeR * vrnd(.12, .35);
       p.bx = B[0]; p.by = B[1]; p.bz = B[2]; p.cx = B[0] + dx / L * sp; p.cy = B[1] + dy / L * sp - treeH * .01; p.cz = B[2] + dz / L * sp;
     }
     const e = 1 - Math.pow(1 - d, 2.2), u = 1 - e;
@@ -898,20 +1044,19 @@ function frame(now) {
   };
   const toW = (x, z) => [x * cr - z * sr, x * sr + z * cr];
   const waveT = crownT > 1 ? (crownT - 1) / 2.2 : -1;   // 星冠诞生后，能量从上往下一层层点亮
-  const wave2 = crownT > 4.5 ? ((crownT - 4.5) % 7) / 2.4 : -1;   // 星冠之后，星星每隔几秒再向树体输送一道柔和能量
+  const wave2 = crownT > 4.5 ? ((crownT - 4.5) % 7) / 2.4 : -1;   // 之后星星每隔几秒再向树体输送一道柔和能量
   const waveB = tt => (waveT < 0 || waveT > 1.3 ? 0 : Math.exp(-Math.pow((tt - waveT) / .05, 2))) + (wave2 < 0 || wave2 > 1.2 ? 0 : .35 * Math.exp(-Math.pow((tt - wave2) / .07, 2)));
   const unS = 1 - scat;
   if (GLX) try {   // GPU 渲染：先收集几何，end() 里按通道顺序绘制
     GLX.begin(); GLX.veilMesh(born, unS);
     const t0 = prog < 1 ? tS : 0;
-    if (!HR && t0 < 1 && scat < .99) { GLX.ribbon(t0, unS); shedDust(t0); }
+    if (!HR && t0 < 1 && scat < .99) GLX.ribbon(t0, unS);
   } catch (e) { glFail(e); }
   const VG = !GLX && unS > .01 && !HV ? veilGeo(born) : null;
   const TR = GLX ? null : trailGeo(prog < 1 ? tS : 0);
 
   // ① 核心星云：分散、局部、偏离中轴，允许透光
   for (const q of core) {
-    q.t -= q.v * m; if (q.t < .08) q.t = .98;
     const d = born(q.t); if (d <= 0) continue;
     const a = q.a + time * .002, r = radiusAt(q.t, q.a) * q.k;
     const [X, Z] = toW(Math.cos(a) * r, Math.sin(a) * r), [sx, sy, sc] = proj(X, q.t * treeH, Z);
@@ -923,35 +1068,50 @@ function frame(now) {
   if (VG) drawVeils(VG, false, unS);
   if (TR) drawTrail(TR, false, unS);
 
-  // ③ 星尘：按角色分配（轮廓 / 体积 / 冰晶 / 游离 / 香槟金 / 星芒），沿螺旋形成疏密有致的聚集带
-  for (let i = 0; i < sand.length; i++) {
-    const p = sand[i], V = p.vl !== undefined ? veils[p.vl] : null;
-    if (V) { p.u += p.vs * (.25 + .75 * flow) * m; if (p.u > 1) p.u -= 1; p.t = V.t0 + V.len * p.u; }
-    else { p.t += p.v * (0.6 + p.t) * flow * m * (p.role === 2 ? 1.6 : 1); p.a += p.sp * (0.3 + 0.7 * flow) * m; }
-    if (HP) continue;
-    if (p.t >= 1) { const ex = p.ex, ey = p.ey, dl = p.dl; sand[i] = newSand(false); if (ex !== undefined) Object.assign(sand[i], { ex, ey, dl }); sand[i].fi = 0; continue; }
-    const d = born(p.bt ?? p.t);
+  // ③ 星尘：枝叶（旋臂）/ 羽翼 / 星河聚集带 / 冰晶 / 游离 / 香槟金 / 星芒
+  for (let i = 0; i < sand.length && !HP; i++) {
+    const p = sand[i];
+    const d = born(p.kind === 1 || p.kind === 2 ? p.bt - .07 * p.s : p.bt ?? p.t);
     if (d <= 0) continue;
-    let x0, y0, z0;
-    if (V) { [x0, y0, z0] = veilPt(V, p.u, p.vv, 1); x0 *= p.vk; z0 *= p.vk; }
+    let x0, y0, z0, tail = 1;
+    if (p.kind === 1 || p.kind === 2) {
+      const A = arms[p.ar], Pa = A.P, f = p.s * (NSP - 1), i0 = f >= NSP - 1 ? NSP - 2 : f | 0, u = f - i0, j = i0 * 3, k = j + 3;
+      x0 = Pa[j] + (Pa[k] - Pa[j]) * u; y0 = Pa[j + 1] + (Pa[k + 1] - Pa[j + 1]) * u; z0 = Pa[j + 2] + (Pa[k + 2] - Pa[j + 2]) * u;
+      const w = treeR * (A.w0 + A.w1 * p.s);
+      if (p.kind === 1) {   // 明亮的中心、细腻的边缘、自然消散的尾部
+        x0 += (A.N1[j] * p.o1 + A.N2[j] * p.o2) * w; y0 += A.N1[j + 1] * p.o1 * w; z0 += (A.N1[j + 2] * p.o1 + A.N2[j + 2] * p.o2) * w;
+        tail = Math.min(1, p.s * 9) * (p.s > .7 ? Math.pow((1 - p.s) / .3, 1.4) : 1);
+      } else {   // 羽枝：向后、向外、略向下舒展，光粒沿羽枝缓缓外流
+        const L = treeR * A.fb * Math.sin(Math.PI * Math.min(1, p.s * 1.08)) * p.d;
+        x0 += (-A.T[j] * .55 + A.N2[j] * .84 * p.side - A.N1[j] * .2) * L + A.N1[j] * p.o1 * w * .3;
+        y0 += (-A.T[j + 1] * .55 - A.N1[j + 1] * .2) * L + A.N1[j + 1] * p.o1 * w * .3;
+        z0 += (-A.T[j + 2] * .55 + A.N2[j + 2] * .84 * p.side - A.N1[j + 2] * .2) * L + A.N1[j + 2] * p.o1 * w * .3;
+        tail = Math.min(1, p.d * 6) * Math.pow(1 - p.d, 1.3);
+      }
+      x0 *= breath; z0 *= breath;
+    } else if (p.kind === 3) { [x0, y0, z0] = veilPt(veils[p.vl], p.u, p.vv, 1); x0 *= p.vk; z0 *= p.vk; }
     else {
-      let r = radiusAt(p.t, p.a) * p.k;
-      if (p.role === 3) r *= 1 + .12 * Math.sin(time * .006 + p.tw * 3);   // 游离星尘：在树冠外缓缓漂浮，再被吸回
-      x0 = Math.cos(p.a) * r; y0 = p.t * treeH + (p.role === 3 ? Math.sin(time * .01 + p.tw) * 6 : 0); z0 = Math.sin(p.a) * r;
+      let r = radiusAt(p.t, p.a) * p.k, lift = 0;
+      if (p.role === 3) {   // 游离星尘：偶尔脱离树体飘远，再被缓缓吸回
+        const ex = Math.pow(Math.max(0, Math.sin(time * .0035 + p.tw * 5)), 8);
+        r *= 1 + .1 * Math.sin(time * .006 + p.tw * 3) + .55 * ex; lift = Math.sin(time * .01 + p.tw) * 6 - ex * treeH * .04;
+      }
+      x0 = Math.cos(p.a) * r; y0 = p.t * treeH + lift; z0 = Math.sin(p.a) * r;
     }
     const [x3, y3, z3] = fromBirth(p, x0, y0, z0, d);
     const [X, Z] = toW(x3, z3), [sx, sy, sc] = proj(X, y3, Z);
-    const facing = Z < 0 ? 1 : .32 + .1 * (1 - p.k);   // 背面的粒子明显变暗，不再无条件透过前景
-    let al = facing * p.al * (0.6 + 0.4 * Math.sin(time * p.tws + p.tw));
+    const facing = Z < 0 ? 1 : .32 + .1 * (1 - (p.k ?? .9));   // 背面的粒子明显变暗
+    let al = facing * p.al * p.core * tail * (0.6 + 0.4 * Math.sin(time * p.tws + p.tw));
+    al *= .8 + .28 * Math.sin(time * .009 + p.bp);   // 局部能量缓缓呼吸：相位随位置变化，全树不会同步闪烁
     if (p.role === 5) al *= Math.pow(.5 + .5 * Math.sin(time * .05 + p.tw), 6) * 2;
-    else if (p.gt === 1) al *= .42 + 1.5 * Math.pow(.5 + .5 * Math.cos(Math.atan2(Z, X) * 3 + p.tw * 7), 14);
+    else if (p.gt === 1) al *= .42 + 1.5 * Math.pow(.5 + .5 * Math.cos(Math.atan2(Z, X) * 3 + p.tw * 7), 14);   // 冰晶随观察角度闪烁
     if (d < 1) al *= .6 + .8 * d * (1 - d) + .4 * d;
-    al += waveB(p.t) * .7 * facing;
-    if (p.t < .04) al *= p.t / .04;
-    if (p.fi < 1) { p.fi = Math.min(1, p.fi + .015 * m); al *= p.fi; }   // 重生的粒子淡入
-    if (!V && p.t > .93) al *= (1 - p.t) / .07;   // 流到底部前淡出
-    if (V) al *= Math.min(1, p.u * 6, (1 - p.u) * 6);   // 流到薄纱两端时淡出，不会瞬移
-    let s = p.sz * sc * 2.8 / Math.pow(zoom, .65) * (d < 1 ? 1.5 - .5 * d : 1);
+    al += waveB(p.t) * .7 * facing * tail;
+    if (p.kind === 0 && p.t < .04) al *= p.t / .04;
+    if (p.fi < 1) al *= p.fi;   // 重生的粒子淡入
+    if (p.kind === 0 && p.t > .93) al *= (1 - p.t) / .07;   // 流到底部前淡出
+    if (p.kind === 3) al *= Math.min(1, p.u * 6, (1 - p.u) * 6);
+    let s = p.sz * sc * 2.8 * PSZ / Math.pow(zoom, .65) * (d < 1 ? 1.5 - .5 * d : 1) * (p.kind === 1 ? .75 + .35 * p.core : 1);
     let PX = sx, PY = sy;
     if (scat > 0) {
       if (p.ex === undefined) scatVec(p, sx, sy);
@@ -965,15 +1125,11 @@ function frame(now) {
         s *= 1 + q * .5;
       }
     }
+    if (!(al > .003)) continue;   // 也挡住 NaN，避免污染 HDR 缓冲
     if (GLX) GLX.pt(X, y3, Z, PX - sx, PY - sy, s * GPS[p.gt], p.c, al * GPI[p.gt] * p.gb, p.gt);
     else { ctx.globalAlpha = al > 1 ? 1 : al; ctx.drawImage(p.spr, PX - s / 2, PY - s / 2, s, s); }
   }
 
-  if (SST === 'ASCENDING' && scat < .5) {
-    if (wakeWarm) { wakeWarm = false; for (let k = 90; k > 0; k--) { for (let j = 0; j < 9; j++) wake.push(newWake(Math.min(1, tS + k * .0016))); stepWake(1); } }   // ?t 跳转时补出已有的尾迹
-    for (let n = (mobile ? 7 : 12) * m; n > 0; n--) if (n >= 1 || Math.random() < n) wake.push(newWake(tS));
-  }
-  stepWake(m);
   for (const w of HP ? [] : wake) {
     const [X, Z] = toW(w.x, w.z), al = Math.pow(w.life, 1.4) * unS;
     if (GLX) GLX.pt(X, w.y, Z, 0, 0, w.s * 3.4, w.c, al * 1.15, w.ty);
@@ -984,9 +1140,8 @@ function frame(now) {
   if (VG) drawVeils(VG, true, unS);
   if (TR) drawTrail(TR, true, unS);
   ctx.globalAlpha = 1;
-  // 轨迹上流动的能量脉冲（金蓝交替）
+  // 轨迹上流动的能量节点（金蓝交替）
   for (const h of scat > .5 ? [] : heads) {
-    h.t += .0007 * m; if (h.t > 1) h.t -= 1;
     if (h.t < (prog < 1 ? tS : 0)) continue;
     const [x, y, z] = ribbonAt(h.t), [sx, sy] = proj(x, y, z);
     const s = z > 0 ? 3 : 6;
@@ -996,11 +1151,7 @@ function frame(now) {
 
   drawGarland(born, toW, unS);
   // ⑤ 金色能量沿树体内部向上传递
-  if (prog >= 1 && Math.random() < (crownT >= 0 && crownT < 1.2 ? .5 : .03) * m) pulses.push({ t: 1, a: rnd(0, TAU), k: rnd(.2, .55) });
-  for (let i = pulses.length - 1; i >= 0; i--) {
-    const q = pulses[i];
-    q.t -= (crownT < 1.2 ? .012 : .0035) * m; q.a += .02 * m;
-    if (q.t <= .02) { pulses.splice(i, 1); continue; }
+  for (const q of pulses) {
     const r = radiusAt(q.t, q.a) * q.k, [X, Z] = toW(Math.cos(q.a) * r, Math.sin(q.a) * r), [sx, sy, sc] = proj(X, q.t * treeH, Z);
     const s = 4.5 * sc;
     ctx.globalAlpha = unS * Math.min(1, (1 - q.t) * 5) * (Z > 0 ? .25 : .55);
@@ -1025,18 +1176,20 @@ function frame(now) {
   }
   ctx.globalAlpha = 1;
 
-  // ⑦ 装饰：从星尘里凝结出来，再被能量逐个点亮；按远近排序，背面的更暗更小
+  // ⑦ 装饰：在枝叶成形之后从星尘里凝结出来，再被能量逐个点亮；转到迎光角度时闪出一道反光
   const ol = orns.map(o => {
     const r = radiusAt(o.t, o.a) * o.kr, [X, Z] = toW(Math.cos(o.a) * r, Math.sin(o.a) * r);
     return { o, X, y: o.t * treeH, Z };
   }).sort((u, v) => v.Z - u.Z);
   if (GLX && !HO) try { GLX.atlas(orns, buildOrnAtlas); } catch (e) { glFail(e); }
   for (const { o, X, y, Z } of HO ? [] : ol) {
-    const d = born(o.t - .03);
+    const d = born(o.bt - .1);
     if (d <= 0) continue;
     const e = 1 - Math.pow(1 - d, 3);
     let [sx, sy, sc] = proj(X, y, Z); const sx0 = sx, sy0 = sy;
-    sx += Math.sin(time * .015 + o.ph) * 1.2 * sc; sy += Math.sin(time * .021 + o.ph) * 1.8 * sc;   // 轻轻摆动
+    const hang = o.type === 'bell' || o.type === 'pendant' || o.type === 'crystal' || o.type === 'gem';
+    const sw = Math.sin(time * .013 + o.ph) * (hang ? 1 : .4);   // 挂饰轻轻摆动
+    sx += sw * 1.6 * sc; sy += Math.sin(time * .021 + o.ph) * 1.4 * sc;
     if (scat > 0) {
       if (o.ex === undefined) scatVec(o, sx, sy);
       const q = scatK(o); sx += o.ex * q * .7 / zoom; sy += o.ey * q * .7 / zoom;
@@ -1050,32 +1203,27 @@ function frame(now) {
       ctx.globalAlpha = d * back;
       ctx.drawImage(dotSpr([232,244,255]), sx + Math.cos(an) * rr - 2, sy + Math.sin(an) * rr - 2, 4, 4);
     }
-    const oa = Math.min(1, back * e * e * (.55 + .45 * lit) * unS + scat * .6);
+    const oa = Math.min(1, back * e * e * (.55 + .45 * lit) * unS + scat * .6);   // 本体不透明；大小件的层级由尺寸、光晕和反光体现
+    const spec = Z < 0 ? Math.pow(Math.max(0, Math.cos(Math.atan2(Z, X) + Math.PI / 2 + .55 + o.ph * .15)), 22) * (OGL[o.type] ?? .5) : 0;   // 角度相关反光
     if (GLX) {
-      const ang = o.type === 'hstar' ? Math.sin(time * .01 + o.ph) * .3 : o.type === 'bow' ? Math.sin(time * .01 + o.ph) * .15 : o.type === 'flake' ? time * .008 : 0;
+      const ang = (o.type === 'hstar' ? Math.sin(time * .01 + o.ph) * .3 : o.type === 'bow' ? Math.sin(time * .01 + o.ph) * .15 : o.type === 'flake' ? time * .008 : 0) + (hang ? sw * .07 : 0);
       GLX.orn(X, y, Z, sx - sx0, sy - sy0, s * 3.5, ang, o.cell, oa);
-      GLX.pt(X, y, Z, sx - sx0, sy - sy0, s * 7, o.c, (.28 * lit + flashK * .9) * oa, 3);   // 柔光：加法叠加在星尘通道
-    } else { ctx.globalAlpha = oa; drawOrn(o, sx, sy, s, lit, flashK); }
+      GLX.pt(X, y, Z, sx - sx0, sy - sy0, s * 7, o.c, (.24 * lit * o.br + flashK * .9) * oa, 3);   // 柔光：加法叠加在星尘通道
+      if (spec > .02) GLX.pt(X, y, Z, sx - sx0 - s * .35, sy - sy0 - s * .4, s * 4.2, [255,250,236], spec * oa * 1.3 * o.br, 2);
+    } else {
+      ctx.globalAlpha = oa; drawOrn(o, sx, sy, s, lit, flashK);
+      if (spec > .02) { const g = s * 1.6; ctx.globalAlpha = spec * oa * o.br; ctx.drawImage(glowSpr([255,250,236]), sx - s * .35 - g, sy - s * .4 - g, g * 2, g * 2); }
+    }
   }
   ctx.globalAlpha = 1;
   if (GLX) try { GLX.end(.55, unS); } catch (e) { glFail(e); }
   drawGifts();
 
-  for (let i = dust.length - 1; i >= 0; i--) {
-    const q = dust[i];
-    q.x += q.vx * m; q.y += q.vy * m; q.life -= .012 * m;
-    if (q.life <= 0) { dust.splice(i, 1); continue; }
-    ctx.globalAlpha = q.life * .8;
-    ctx.drawImage(dotSpr(q.c), q.x - q.s, q.y - q.s, q.s * 2, q.s * 2);
-  }
+  for (const q of dust) { ctx.globalAlpha = q.life * .8; ctx.drawImage(dotSpr(q.c), q.x - q.s, q.y - q.s, q.s * 2, q.s * 2); }
   ctx.globalAlpha = 1;
 
   // 冰晶的角度高光：只在正面偶尔闪一下
-  if (prog > .3 && Math.random() < .2 * m) glints.push({ t: rnd(Math.max(.05, front), 1), a: rnd(0, TAU), k: rnd(.5, 1), life: 0 });
-  for (let i = glints.length - 1; i >= 0; i--) {
-    const q = glints[i];
-    q.life += .03 * m;
-    if (q.life >= 1) { glints.splice(i, 1); continue; }
+  for (const q of glints) {
     const r = radiusAt(q.t, q.a), [X, Z] = toW(Math.cos(q.a) * r, Math.sin(q.a) * r);
     if (Z > 0) continue;
     const [sx, sy, sc] = proj(X, q.t * treeH, Z);
@@ -1086,85 +1234,53 @@ function frame(now) {
 
   // 落地后的能量漩涡：周围的星尘被星星吸引，绕着它旋转收拢
   const [X1, Y1, Z1] = ribbonAt(1);
-  if (landed && prog < .06 && Math.random() < .9 * m) for (let k = 0; k < 3; k++)
-    vortex.push({ an: rnd(0, TAU), rad: treeR * rnd(.35, .8), h: rnd(0, treeH * .02), c: Math.random() < .3 ? CHAMP : [190,225,255] });
-  for (let i = vortex.length - 1; i >= 0; i--) {
-    const v = vortex[i];
-    v.rad *= .975 ** m; v.an += .05 * m * (1 + 30 / (v.rad + 10)); v.h += .25 * m;
-    if (v.rad < 3) { vortex.splice(i, 1); continue; }
+  for (const v of vortex) {
     const [sx, sy, sc] = proj(X1 + Math.cos(v.an) * v.rad, Y1 - v.h, Z1 + Math.sin(v.an) * v.rad * .9);
     ctx.globalAlpha = Math.min(1, v.rad / 25) * .8;
     const s = 2.4 * sc; ctx.drawImage(dotSpr(v.c), sx - s, sy - s, s * 2, s * 2);
   }
   ctx.globalAlpha = 1;
 
-  // ---------- 星星：坠落、落地、螺旋上升、停在树顶，始终是同一颗星，位置和大小连续变化 ----------
-  const [lx, ly] = proj(...ribbonAt(1));
-  const SZ0 = treeH * .028, grow = prog >= 1 ? 1 : clamp01((.12 - front) / .22), gE = grow * grow * (3 - 2 * grow);
-  let stX, stY, stR = SZ0 * (1 + .45 * gE), energy = 0;
-  if (introT < FALL_SEC) {
-    // 第一幕：从远处划着弧线加速坠落
-    const k = introT / FALL_SEC, e = k * k;
-    const x0 = cx + W * .42, y0 = treeTop - H * .22;
-    stX = x0 + (lx - x0) * k + Math.sin(k * Math.PI) * W * .05; stY = y0 + (ly - y0) * e;
-    ftrail.push([stX, stY]); if (ftrail.length > 40) ftrail.shift();
+  // ---------- 星星：坠落、落地、螺旋上升、停在树顶，始终是同一颗星 ----------
+  if (introT < FALL_SEC && ftrail.length > 1) {   // 坠落拖尾：蓝白光 + 与之交织的金色能量（按时间保留最近 0.55 秒）
     ctx.lineCap = 'round';
-    for (let i = 1; i < ftrail.length; i++) {   // 蓝白拖尾 + 与之交织的金色能量轨迹
-      const f = i / ftrail.length, o = Math.sin(i * .5 - time * .25) * 4 * f;
+    for (let i = 1; i < ftrail.length; i++) {
+      const f = 1 - (introT - ftrail[i][2]) / .55, o = Math.sin(i * .5 - time * .25) * 4 * f;
+      if (f <= 0) continue;
       ctx.strokeStyle = `rgba(200,225,255,${(.55 * f).toFixed(3)})`; ctx.lineWidth = 3.4 * f;
-      ctx.beginPath(); ctx.moveTo(...ftrail[i - 1]); ctx.lineTo(...ftrail[i]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ftrail[i - 1][0], ftrail[i - 1][1]); ctx.lineTo(ftrail[i][0], ftrail[i][1]); ctx.stroke();
       ctx.strokeStyle = `rgba(242,212,154,${(.45 * f).toFixed(3)})`; ctx.lineWidth = 1.3 * f;
       ctx.beginPath(); ctx.moveTo(ftrail[i - 1][0] + o, ftrail[i - 1][1] - o); ctx.lineTo(ftrail[i][0] + o, ftrail[i][1] - o); ctx.stroke();
     }
-    if (Math.random() < m) sparks.push({ x: stX, y: stY, vx: rnd(-.6, .6), vy: rnd(-.6, .4), life: rnd(.5, .9), c: Math.random() < .4 ? CHAMP : [220,236,255] });
-  } else {
-    if (!landed) {
-      // 第三幕：触地。能量波、冰面涟漪、向上飞散的冰晶，金蓝星尘
-      landed = true; flash = 1; landX = lx; landY = ly; ftrail = []; SFX.chime();
-      for (let i = 0; i < 130; i++) {
-        const a = rnd(Math.PI, TAU), v = rnd(1, 5);
-        sparks.push({ x: lx, y: ly, vx: Math.cos(a) * v, vy: Math.sin(a) * v * .8, life: 1, c: Math.random() < .3 ? CHAMP : [215,235,255] });
+  }
+  // 短尾迹：紧跟星星的金银流光——取星星过去 0.4 秒走过的那段螺旋（随树体一起转），越旧越细越淡
+  if (prog > 0 && ascP < 1 && scat < .5) {
+    const tA = 1 - starE(clamp01((buildT - .4) / ASC_SEC)), NS = 28;
+    if (tA - tS > 1e-4) {
+      ctx.lineCap = 'round';
+      let pv = null;
+      for (let i = 0; i <= NS; i++) {
+        const tt = tS + (tA - tS) * i / NS, [x, y, z] = ribbonAt(tt), [sx, sy] = proj(x, y, z), f = 1 - i / NS;
+        if (pv) {
+          const ph = tt * 260 - time * .2, o = Math.sin(ph) * 2.2 * f;
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = `rgba(214,232,255,${(.42 * f * f * unS).toFixed(3)})`; ctx.lineWidth = .6 + stR * .55 * f;
+          ctx.beginPath(); ctx.moveTo(pv[0], pv[1]); ctx.lineTo(sx, sy); ctx.stroke();
+          ctx.strokeStyle = `rgba(250,226,170,${(.6 * f * unS).toFixed(3)})`; ctx.lineWidth = .5 + stR * .16 * f;
+          ctx.beginPath(); ctx.moveTo(pv[0] + o, pv[1] - o * .6); ctx.lineTo(sx + o, sy - o * .6); ctx.stroke();
+        }
+        pv = [sx, sy];
       }
-      for (let i = 0; i < 60; i++) sparks.push({ x: lx + rnd(-12, 12), y: ly, vx: rnd(-1.3, 1.3), vy: -rnd(2, 6), life: rnd(.8, 1.2), c: [232,244,255] });
-      mkRipple(4, treeR * .016); mkRipple(2, treeR * .011); mkRipple(1, treeR * .007);
     }
-    // 第四幕：沿螺旋上升；到顶后停在树冠，轻轻上浮几个像素
-    const [x, y, z] = ribbonAt(prog >= 1 ? 0 : tS), P = proj(x, y, z);
-    stX = P[0]; stY = P[1] - 6 * gE; stR *= .9 + .1 * P[2];
-    if (prog === 0) { energy = clamp01((introT - FALL_SEC) / LAND_PAUSE); stR *= 1 + .1 * energy * Math.sin(introT * 7); }   // 落地后积蓄能量
-    if (prog > 0 && prog < 1) for (let n = 0; n < 2; n++) if (Math.random() < m)
-      sparks.push({ x: stX, y: stY, vx: rnd(-.7, .7), vy: rnd(.2, 1.2), life: rnd(.4, .8), c: Math.random() < .4 ? CHAMP : [220,236,255] });
   }
 
-  for (let i = sparks.length - 1; i >= 0; i--) {
-    const k = sparks[i];
-    k.x += k.vx * m; k.y += k.vy * m; k.vy += .04 * m; k.vx *= .98 ** m; k.life -= .015 * m;
-    if (k.life <= 0) { sparks.splice(i, 1); continue; }
-    ctx.globalAlpha = k.life * .9;
-    ctx.drawImage(dotSpr(k.c), k.x - 2, k.y - 2, 4, 4);
-  }
+  for (const k of sparks) { ctx.globalAlpha = k.life * .9; ctx.drawImage(dotSpr(k.c), k.x - 2, k.y - 2, 4, 4); }
   ctx.globalAlpha = 1;
-
-  // 第七幕：星冠诞生。星尘汇聚 → 柔光 → 能量逐层传遍全树 → 祝福语
-  if (prog >= 1 && crownT >= 0) {
-    if (crownT < 1) for (let n = 0; n < 3; n++) if (Math.random() < m) {
-      const an = rnd(0, TAU), rr = rnd(40, 120);
-      sparks.push({ x: stX + Math.cos(an) * rr, y: stY + Math.sin(an) * rr, vx: -Math.cos(an) * rr / 45, vy: -Math.sin(an) * rr / 45 - .6, life: .6, c: Math.random() < .4 ? CHAMP : [232,244,255] });
-    }
-    energy = crownT > 1 && crownT < 2.6 ? Math.sin((crownT - 1) / 1.6 * Math.PI) : 0;
-    if (crownT > 1 && !crownBurst) { crownBurst = true; burst(stX, stY); }
-    if (crownT > 2.6 && !document.body.classList.contains('on')) document.body.classList.add('on');
-  }
-  // 运动方向（用于能量喷流），平滑处理避免抖动
-  if (starPrev && m > 0) { starVX += ((stX - starPrev[0]) / m - starVX) * .2; starVY += ((stY - starPrev[1]) / m - starVY) * .2; }
-  starPrev = [stX, stY];
   drawStar(stX, stY, stR, starVX, starVY, energy);
   starPos = [stX, stY];
 
   // 张开手时，星冠释放的能量波
-  for (let i = waves.length - 1; i >= 0; i--) {
-    const w = waves[i]; w.life -= .012 * m;
-    if (w.life <= 0) { waves.splice(i, 1); continue; }
+  for (const w of waves) {
     const Rw = (1 - w.life) * treeH * 1.2;
     ctx.strokeStyle = `rgba(190,225,255,${(.45 * w.life).toFixed(3)})`; ctx.lineWidth = 2 * w.life + .4;
     ctx.beginPath(); ctx.arc(starPos[0], starPos[1], Rw, 0, TAU); ctx.stroke();
@@ -1172,19 +1288,14 @@ function frame(now) {
 
   setScreen(ctx);
   // 前景朦胧光斑
-  for (const b of bokeh) {
-    b.x += b.vx * m; b.y += b.vy * m;
-    if (b.y < -60) { b.y = H + 60; b.x = rnd(0, W); }
-    ctx.globalAlpha = .05 + .04 * Math.sin(time * .02 + b.ph);
-    ctx.drawImage(glowSpr(b.c), b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+  for (const bk of bokeh) {
+    ctx.globalAlpha = .05 + .04 * Math.sin(time * .02 + bk.ph);
+    ctx.drawImage(glowSpr(bk.c), bk.x - bk.r, bk.y - bk.r, bk.r * 2, bk.r * 2);
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
   for (const f of HB ? [] : snow) {
-    f.y += f.v * m; f.w += .02 * m; f.x += Math.sin(f.w) * .35 * m;
-    if (f.y > H + 30) { f.y = -30; f.x = rnd(0, W); }
     if (f.flake) {
-      f.rot += f.vr * m;
       ctx.globalAlpha = f.a;
       ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.rot);
       ctx.drawImage(flakeSpr(), -f.r, -f.r, f.r * 2, f.r * 2);
@@ -1201,6 +1312,7 @@ function frame(now) {
 }
 
 // ---------- 背景：夜空、极光、冰山、冰面 ----------
+const rtC = document.createElement('canvas'), rt = rtC.getContext('2d');
 function drawBG(T, m, dt) {
   setScreen(bx);
   if (HB) { bx.globalCompositeOperation = 'source-over'; bx.globalAlpha = 1; bx.fillStyle = '#040915'; bx.fillRect(0, 0, W, H); return; }
@@ -1236,7 +1348,7 @@ function drawBG(T, m, dt) {
   }
 
   // 极光：在低分辨率画布上画竖向光幕，再放大铺满，边缘自然柔和
-  const AS = 8, aw = Math.ceil(W / AS), ah = Math.ceil(H * .5 / AS);
+  const AS = mobile ? 7 : 5, aw = Math.ceil(W / AS), ah = Math.ceil(H * .5 / AS);
   if (aurC.width !== aw || aurC.height !== ah) { aurC.width = aw; aurC.height = ah; }
   ax.setTransform(1, 0, 0, 1, 0, 0); ax.globalAlpha = 1;
   ax.clearRect(0, 0, aw, ah);
@@ -1252,9 +1364,9 @@ function drawBG(T, m, dt) {
       const u = i / n, x = (b.x0 + u * (b.x1 - b.x0)) * aw;
       const y = (b.y * H + Math.sin(u * 4 + T * b.sp * .5 + b.ph) * b.amp * H + Math.sin(u * 11 - T * b.sp * .8 + b.ph) * b.amp * .35 * H) / AS;
       const hh = .6 + .4 * Math.sin(u * 7 + T * .35 + b.ph);
-      const ray = .4 + .6 * Math.pow(.5 + .5 * Math.sin(u * 95 + Math.sin(u * 13 + T * .3 + b.ph) * 3 + T * .2), 3);   // 纵向光丝
+      const ray = .42 + .58 * Math.pow(.5 + .5 * Math.sin(u * 105 + Math.sin(u * 17 + T * .25 + b.ph) * 4 + T * .15), 3);   // 纵向光丝
       ax.globalAlpha = Math.pow(Math.sin(Math.PI * u), 1.4) * (.45 + .55 * Math.pow(Math.sin(u * 9 + T * .45 * b.sp + b.ph) * .5 + .5, 2)) * .46 * ray;
-      ax.setTransform(1, 0, 0, hh * (.85 + .3 * ray), x, y + h * (1 - hh) * .5);
+      ax.setTransform(1, 0, 0, hh * (.78 + .5 * ray), x, y + h * (1 - hh) * .5);   // 亮的光丝垂得更低
       ax.fillRect(-w * .5, 0, w * 1.2, h);
     }
   }
@@ -1296,27 +1408,31 @@ function drawBG(T, m, dt) {
   }
   if (!forest.length || forest.W !== W) {   // 远景森林：一排高低错落的针叶林剪影
     forest = []; forest.W = W;
-    for (let x = -W; x < 2 * W; x += rnd(4, 9)) forest.push([x, treeH * rnd(.012, .034) * (Math.random() < .15 ? 1.5 : 1), rnd(3, 6)]);
+    for (let x = -W; x < 2 * W; x += rnd(3, 8)) {
+      const grove = .5 + .5 * Math.sin(x * .011 + 1.3) * Math.sin(x * .0047 + .4) + .22 * Math.sin(x * .029 + 2);
+      if (grove < .2 && Math.random() < .85) continue;   // 林间空地
+      forest.push([x, treeH * rnd(.01, .028) * (.45 + .9 * grove) * (Math.random() < .12 ? 1.45 : 1), rnd(2.5, 6), rnd(-1.2, .8)]);
+    }
   }
   const fp = new Path2D();
-  for (const [x, h, w] of forest) { fp.moveTo(x - w, horizonY + 1); fp.lineTo(x, horizonY - h); fp.lineTo(x + w, horizonY + 1); fp.closePath(); }
+  for (const [x, h, w, dy] of forest) { const b0 = horizonY + 1 + dy; fp.moveTo(x - w, b0); fp.lineTo(x, b0 - h); fp.lineTo(x + w, b0); fp.closePath(); fp.moveTo(x - w * .66, b0 - h * .42); fp.lineTo(x, b0 - h * 1.12); fp.lineTo(x + w * .66, b0 - h * .42); fp.closePath(); }
   bx.fillStyle = '#0b1838'; bx.fill(fp);
   const haze = bx.createLinearGradient(0, horizonY - treeH * .14, 0, horizonY);   // 大气透视：山脚笼一层薄雾
   haze.addColorStop(0, 'rgba(20,40,85,0)'); haze.addColorStop(1, 'rgba(30,58,110,.55)');
   bx.fillStyle = haze; bx.fillRect(-W, horizonY - treeH * .14, W * 3, treeH * .14);
-  const mist = bx.createLinearGradient(0, horizonY - treeH * .05, 0, horizonY + treeH * .03);   // 森林与冰面交界的冷色薄雾
-  mist.addColorStop(0, 'rgba(110,150,225,0)'); mist.addColorStop(.6, 'rgba(110,150,225,.16)'); mist.addColorStop(1, 'rgba(110,150,225,0)');
+  const mist = bx.createLinearGradient(0, horizonY - treeH * .08, 0, horizonY + treeH * .05);   // 森林与冰面交界的冷色薄雾
+  mist.addColorStop(0, 'rgba(120,150,205,0)'); mist.addColorStop(.55, 'rgba(120,150,205,.24)'); mist.addColorStop(1, 'rgba(120,150,205,0)');
 
   // 冰面 + 倒影
   const ice = bx.createLinearGradient(0, horizonY, 0, H);
-  ice.addColorStop(0, '#13285a'); ice.addColorStop(.25, '#0a1a3c'); ice.addColorStop(1, '#02060f');
+  ice.addColorStop(0, '#1a2a47'); ice.addColorStop(.25, '#0d1930'); ice.addColorStop(1, '#03070e');
   bx.fillStyle = ice; bx.fillRect(-W, horizonY, W * 3, H * 3);
-  bx.fillStyle = mist; bx.fillRect(-W, horizonY - treeH * .05, W * 3, treeH * .08);
+  bx.fillStyle = mist; bx.fillRect(-W, horizonY - treeH * .08, W * 3, treeH * .13);
   setScreen(bx);
   bx.save();
   bx.beginPath(); bx.rect(0, hS, W, H); bx.clip();
   // 星河倒影：天空沿地平线翻转，切成细条并轻轻错位，像冰面上微微晃动的水光
-  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .6;
+  bx.globalCompositeOperation = 'lighter'; bx.globalAlpha = .42;
   const SH = 4;
   for (let y = hS; y < H; y += SH) {
     const src = 2 * hS - y - SH;
@@ -1325,11 +1441,23 @@ function drawBG(T, m, dt) {
     bx.drawImage(refC, 0, Math.max(0, src) / 2, rw, SH / 2, off, y, W, SH);
   }
   // 树的倒影：前景画布已是屏幕坐标，按屏幕上的地面线翻转，同样切条晃动
+  const srcH = Math.min(gS, H - gS), rw4 = Math.ceil(W / 4), rh4 = Math.max(1, Math.ceil(srcH / 4));
+  if (srcH > 2) {
+    if (rtC.width !== rw4 || rtC.height !== rh4) { rtC.width = rw4; rtC.height = rh4; }
+    rt.setTransform(1, 0, 0, 1, 0, 0); rt.globalCompositeOperation = 'source-over'; rt.globalAlpha = 1; rt.clearRect(0, 0, rw4, rh4);
+    rt.setTransform(1, 0, 0, -1, 0, rh4);
+    if (GLX) rt.drawImage(glc, 0, (gS - srcH) * DPR, W * DPR, srcH * DPR, 0, 0, rw4, rh4);
+    rt.drawImage(fg, 0, (gS - srcH) * DPR, W * DPR, srcH * DPR, 0, 0, rw4, rh4);
+    rt.setTransform(1, 0, 0, 1, 0, 0); rt.globalCompositeOperation = 'destination-out';
+    const rfd = rt.createLinearGradient(0, 0, 0, rh4); rfd.addColorStop(0, 'rgba(0,0,0,.15)'); rfd.addColorStop(.55, 'rgba(0,0,0,.8)'); rfd.addColorStop(1, 'rgba(0,0,0,1)');
+    rt.fillStyle = rfd; rt.fillRect(0, 0, rw4, rh4);
+    bx.globalAlpha = .62; bx.imageSmoothingQuality = 'high'; bx.drawImage(rtC, 0, gS, W, rh4 * 4);
+  }
   for (let y = gS; y < H; y += SH) {
     const src = 2 * gS - y - SH;
     if (src + SH <= 0) break;
     const d = y - gS, off = Math.sin(d * .08 - T * 1.6) * (.5 + d * .035);
-    bx.globalAlpha = .62 * Math.exp(-d / (treeH * .55));
+    bx.globalAlpha = .2 * Math.exp(-d / (treeH * .4));
     if (GLX) bx.drawImage(glc, 0, Math.max(0, src) * DPR, W * DPR, SH * DPR, off, y, W, SH);
     bx.drawImage(fg, 0, Math.max(0, src) * DPR, W * DPR, SH * DPR, off, y, W, SH);
   }
@@ -1348,7 +1476,7 @@ function drawBG(T, m, dt) {
   bx.fillStyle = gg; bx.fillRect(cx - treeR * 1.6, groundY - treeR * 1.6, treeR * 3.2, treeR * 3.2);
   bx.restore();
   rippleT += dt;
-  if (prog > .15 && rippleT > 1500) {
+  if (prog > .15 && rippleT > 2600) {
     rippleT = 0;
     const pts = [];
     for (let i = 0, N = mobile ? 110 : 170; i < N; i++) pts.push([rnd(0, TAU), rnd(.3, 1)]);
@@ -1359,11 +1487,10 @@ function drawBG(T, m, dt) {
     q.r += q.sp * m; q.life -= .0035 * m;
     if (q.life <= 0) { ripples.splice(i, 1); continue; }
     const fa = q.life * Math.min(1, (1 - q.life) * 8);
-    bx.strokeStyle = `rgba(150,190,255,${(.22 * fa).toFixed(3)})`; bx.lineWidth = .8;
-    bx.beginPath(); bx.ellipse(cx, groundY, q.r, q.r * TILT, 0, 0, TAU); bx.stroke();
     for (const [a, b] of q.pts) {
-      bx.fillStyle = `rgba(210,230,255,${(fa * b * .8).toFixed(3)})`;
-      bx.fillRect(cx + Math.cos(a) * q.r, groundY + Math.sin(a) * q.r * TILT, 1.4, 1.4);
+      const rr = q.r * (1 + .06 * Math.sin(a * 5 + q.r * .02) + .035 * Math.sin(a * 11 - q.r * .03));
+      bx.fillStyle = `rgba(210,230,255,${(fa * b * .65).toFixed(3)})`;
+      bx.fillRect(cx + Math.cos(a) * rr, groundY + Math.sin(a) * rr * TILT, 1.3, 1.3);
     }
   }
 
@@ -1373,15 +1500,13 @@ function drawBG(T, m, dt) {
     if (k > 0) {
       bx.save(); bx.translate(cx, groundY); bx.scale(1, TILT);
       const grow = .85 + .15 * clamp01(age / 1.5);
-      [[.42, '170,210,255', .3], [.62, '242,212,154', .35], [1.12, '170,210,255', .25]].forEach(([rr, c, al]) => {
-        bx.strokeStyle = `rgba(${c},${(al * k).toFixed(3)})`; bx.lineWidth = 1.2; bx.beginPath(); bx.arc(0, 0, treeR * rr * grow, 0, TAU); bx.stroke();
-      });
-      bx.rotate(time * .003);
-      bx.setLineDash([2, 9]); bx.strokeStyle = `rgba(232,244,255,${(.4 * k).toFixed(3)})`; bx.lineWidth = 1.8;
-      bx.beginPath(); bx.arc(0, 0, treeR * .85 * grow, 0, TAU); bx.stroke(); bx.setLineDash([]);
-      bx.strokeStyle = `rgba(242,212,154,${(.4 * k).toFixed(3)})`; bx.lineWidth = 1.2; bx.beginPath();
-      for (let i = 0; i < 16; i++) { const an = i * TAU / 16, r1 = treeR * (i % 2 ? .66 : .64) * grow, r2 = treeR * (i % 2 ? .74 : .8) * grow; bx.moveTo(Math.cos(an) * r1, Math.sin(an) * r1); bx.lineTo(Math.cos(an) * r2, Math.sin(an) * r2); }
-      bx.stroke();
+      for (let i = 0; i < 9; i++) {   // 不规则的能量雾斑：大小、距离、明暗各不相同，缓慢旋转并向外扩散
+        const an = i * 2.39996 + time * .0025 * (i % 2 ? 1 : -1), rr = treeR * (.3 + .55 * ((i * .37) % 1)) * grow * (1 + .08 * Math.sin(time * .01 + i));
+        const g = treeR * (.3 + .18 * Math.sin(i * 1.7 + 1));
+        bx.globalAlpha = k * (.16 + .09 * Math.sin(time * .013 + i * 2));
+        bx.drawImage(glowSpr(i % 3 ? [120,170,255] : CHAMP), Math.cos(an) * rr - g, Math.sin(an) * rr - g, g * 2, g * 2);
+      }
+      bx.globalAlpha = 1;
       bx.restore();
     }
   }
@@ -1442,6 +1567,9 @@ function buildMilkyWay() {
     g.addColorStop(0, 'rgba(0,0,0,.45)'); g.addColorStop(1, 'rgba(0,0,0,0)');
     mw.fillStyle = g; mw.fillRect(px - r, py - r, r * 2, r * 2);
   }
+  const mx = cx, my = treeTop + treeH * .5, mr = treeH * .62, mg2 = mw.createRadialGradient(mx, my, 0, mx, my, mr);   // 银河不穿过圣诞树
+  mg2.addColorStop(0, 'rgba(0,0,0,.88)'); mg2.addColorStop(.7, 'rgba(0,0,0,.6)'); mg2.addColorStop(1, 'rgba(0,0,0,0)');
+  mw.fillStyle = mg2; mw.fillRect(mx - mr, my - mr, mr * 2, mr * 2);
   mw.globalCompositeOperation = 'source-over';
 }
 
@@ -1552,8 +1680,7 @@ function drawFireworks(dt, m) {
     const f = fws[i];
     if (f.delay > 0) { f.delay -= dt / 1000; if (f.delay <= 0) SFX.launch(f.x / W); continue; }
     if (f.rocket && !f.snd) { f.snd = true; if (!(f.delay < 0)) SFX.launch(f.x / W); }
-    f.tr.push(f.x, f.y);
-    if (f.tr.length > (f.rocket ? 20 : f.willow ? 24 : 14)) f.tr.splice(0, 2);
+    if (m > 0) { f.tr.push(f.x, f.y); const cap = 2 * Math.round((f.rocket ? 10 : f.willow ? 12 : 7) / Math.max(.4, m)); while (f.tr.length > cap) f.tr.splice(0, 2); }
     f.x += f.vx * m; f.y += f.vy * m;
     if (f.rocket) {
       f.vy += .1 * k * m;
@@ -1564,7 +1691,7 @@ function drawFireworks(dt, m) {
         ctx.beginPath(); ctx.moveTo(t[j * 2 - 2], t[j * 2 - 1]); ctx.lineTo(t[j * 2], t[j * 2 + 1]); ctx.stroke();
       }
       const s = 9 * k; ctx.drawImage(dotSpr([255,220,160]), f.x - s, f.y - s, s * 2, s * 2);
-      if (Math.random() < .7 * m) fws.push({ x: f.x + rnd(-1, 1), y: f.y, vx: rnd(-.35, .35), vy: rnd(.3, .9), life: .7, dec: rnd(.03, .05), g: .6, dr: .95, c: [255,190,120], tr: [], spark: true, ph: 0 });
+      for (let n = emitN(.7, m); n > 0; n--) fws.push({ x: f.x + rnd(-1, 1), y: f.y, vx: rnd(-.35, .35), vy: rnd(.3, .9), life: .7, dec: rnd(.03, .05), g: .6, dr: .95, c: [255,190,120], tr: [], spark: true, ph: 0 });
       if (f.y <= f.ty || f.vy >= -1.2 * k) { fws.splice(i, 1); fwBurst(f, k); }
       continue;
     }
@@ -1773,19 +1900,19 @@ function veilGeo(born) {
 function drawVeils(G, front, k) {
   if (HV) return;
   const s = front ? 1 : 0, wz = 1 / Math.sqrt(zoom);
-  const AL = front ? [.028, .048, .07, .1] : [.01, .017, .024, .032];
+  const AL = front ? [.009, .016, .024, .034] : [.004, .006, .009, .012];
   ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 1;   // 复位：不能继承上一个粒子留下的透明度
   for (let tone = 0; tone < 2; tone++) for (let l = 0; l < 4; l++) {
     ctx.fillStyle = tone ? `rgba(190,180,245,${(AL[l] * k).toFixed(4)})` : `rgba(150,205,255,${(AL[l] * k).toFixed(4)})`;
     ctx.fill(G.fill[s * 8 + tone * 4 + l]);
   }
   if (front) {   // 迎光褶皱：暖金色的柔光，随视角变化
-    ctx.fillStyle = `rgba(255,226,170,${(.035 * k).toFixed(4)})`; ctx.fill(G.sheen[0]);
-    ctx.fillStyle = `rgba(255,236,196,${(.06 * k).toFixed(4)})`; ctx.fill(G.sheen[1]);
+    ctx.fillStyle = `rgba(255,226,170,${(.02 * k).toFixed(4)})`; ctx.fill(G.sheen[0]);
+    ctx.fillStyle = `rgba(255,236,196,${(.035 * k).toFixed(4)})`; ctx.fill(G.sheen[1]);
   }
   ctx.lineCap = 'round';
-  ctx.strokeStyle = `rgba(242,212,154,${((front ? .2 : .06) * k).toFixed(3)})`; ctx.lineWidth = .6 * wz; ctx.stroke(G.edge[s]);
-  ctx.strokeStyle = `rgba(242,212,154,${((front ? .035 : .012) * k).toFixed(3)})`; ctx.lineWidth = 3.5 * wz; ctx.stroke(G.edge[s]);
+  ctx.strokeStyle = `rgba(242,212,154,${((front ? .1 : .03) * k).toFixed(3)})`; ctx.lineWidth = .6 * wz; ctx.stroke(G.edge[s]);
+  ctx.strokeStyle = `rgba(242,212,154,${((front ? .018 : .006) * k).toFixed(3)})`; ctx.lineWidth = 3.5 * wz; ctx.stroke(G.edge[s]);
   ctx.strokeStyle = `rgba(215,236,255,${((front ? .13 : .04) * k).toFixed(3)})`; ctx.lineWidth = .45 * wz; ctx.stroke(G.fib[s]);
 }
 
@@ -1799,18 +1926,23 @@ function newWake(t) {
   const sp = rnd(.5, 2.2), out = rnd(-.2, 1.1);
   return { x: P[0] + rnd(-3, 3), y: P[1] + rnd(-3, 3), z: P[2] + rnd(-3, 3),
     vx: (tx * sp + P[0] / rr * out + rnd(-.3, .3)) * k, vy: (ty * sp + rnd(-.3, .5)) * k, vz: (tz * sp + P[2] / rr * out + rnd(-.3, .3)) * k,
-    life: 1, dec: rnd(.007, .015), s: rnd(.8, 2), c: Math.random() < .45 ? CHAMP : Math.random() < .5 ? [235,244,255] : [170,210,255], ty: Math.random() < .35 ? 1 : 3 };
+    life: 1, dec: rnd(.006, .013), s: rnd(.8, 2), c: Math.random() < .45 ? CHAMP : Math.random() < .5 ? [235,244,255] : [170,210,255], ty: Math.random() < .35 ? 1 : 3, split: Math.random() < .32 };
 }
 function stepWake(m) {
   for (let i = wake.length - 1; i >= 0; i--) {
     const w = wake[i], d = Math.pow(.965, m);
     w.x += w.vx * m; w.y += w.vy * m; w.z += w.vz * m; w.vx *= d; w.vz *= d; w.vy = w.vy * d + .006 * m; w.life -= w.dec * m;
+    if (w.split && w.life < .62) {
+      w.split = false; const k = treeR * .004;
+      for (const g of [-1, 1]) wake.push({ x: w.x, y: w.y, z: w.z, vx: w.vx + rnd(.3, .9) * g * k, vy: w.vy + rnd(-.4, .4) * k, vz: w.vz - rnd(.3, .9) * g * k,
+        life: w.life * .9, dec: w.dec * 1.3, s: w.s * .6, c: Math.random() < .6 ? [205,230,255] : CHAMP, ty: 1, split: false });
+    }
     if (w.life <= 0) wake.splice(i, 1);
   }
 }
-function shedDust(t0) {   // 光带脱落的星尘：越早的轨迹越多地化为细碎星尘
-  for (let k = 0; k < 3; k++) if (Math.random() < .5) {
-    const t = rnd(t0, 1), [x, y, z] = ribbonAt(t);
+function shedDust(t0, m) {   // 光带脱落的星尘：越早的轨迹越多地化为细碎星尘（按真实时间发射）
+  for (let n = emitN(prog < 1 ? 2.2 : 1, m); n > 0; n--) {
+    const t = t0 + (1 - t0) * Math.sqrt(Math.random()), [x, y, z] = ribbonAt(t);
     if (z > 0) continue;
     const [sx, sy] = proj(x, y, z);
     dust.push({ x: sx, y: sy, vx: rnd(-.2, .2), vy: rnd(.1, .4), life: 1, s: rnd(1, 2.2), c: Math.random() < .5 ? CHAMP : [215,230,255] });
@@ -1832,7 +1964,7 @@ function trailGeo(t0) {
       } else y += Math.sin(t * 50 + time * .02) * 1.2;
       const X = x * cr - z * sr, Z = x * sr + z * cr, [sx, sy] = proj(X, y, Z);
       if (prev) {
-        const b = active ? .32 + .68 * Math.exp(-(t - t0) / .12) : .5 + .14 * Math.sin(t * 9 - time * .02);
+        const b = active ? .16 + .26 * Math.exp(-(t - t0) / .3) + .6 * Math.exp(-(t - t0) / .12) : .24 + .28 * litP + .14 * Math.sin(t * 9 - time * .02);
         const lv = Math.min(L - 1, b * L | 0), side = Z < 0 ? 1 : 0;
         const path = P[(s * 2 + side) * L + lv];
         path.moveTo(prev[0], prev[1]); path.lineTo(sx, sy);
@@ -1930,6 +2062,24 @@ function drawGarland(born, toW, k) {
   ctx.globalAlpha = 1;
 }
 let ORC = ctx;
+function metalStar(c, s, ro, ri, hole) {
+  const V = (k, r, off) => { const an = -Math.PI / 2 + (k + off) * TAU / 5; return [Math.cos(an) * r * s, Math.sin(an) * r * s]; };
+  const D = [86, 58, 22], M = [206, 160, 86], Lt = [255, 240, 208], LA = -2.3;   // 光从左上方来
+  const gold = k => { const [a, b, u] = k < .5 ? [D, M, k * 2] : [M, Lt, (k - .5) * 2]; return `rgb(${a.map((v, i) => v + (b[i] - v) * u | 0)})`; };
+  c.save(); c.globalCompositeOperation = 'source-over'; c.lineJoin = 'round';
+  for (let k = 0; k < 5; k++) {
+    const o = V(k, ro, 0), il = V(k - 1, ri, .5), ir = V(k, ri, .5), ho = V(k, ro * hole, 0), hl = V(k - 1, ri * hole, .5), hr = V(k, ri * hole, .5);
+    for (const [a, b, e, d] of [[il, o, ho, hl], [o, ir, hr, ho]]) {
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, sh = .5 + .5 * Math.cos(Math.atan2(my, mx) - LA);
+      c.fillStyle = gold(.12 + .86 * sh); c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.lineTo(e[0], e[1]); c.lineTo(d[0], d[1]); c.closePath(); c.fill();
+    }
+    const lit = .5 + .5 * Math.cos(Math.atan2(o[1], o[0]) - LA);   // 棱线：迎光的一侧亮
+    c.strokeStyle = `rgba(255,246,222,${(.12 + .5 * lit * lit).toFixed(3)})`; c.lineWidth = Math.max(.4, s * .045);
+    c.beginPath(); c.moveTo(o[0], o[1]); c.lineTo(ho[0], ho[1]); c.stroke();
+  }
+  c.restore();
+}
+const OGL = { crystal: 1, gem: 1, pendant: .95, hstar: .9, mstar: .8, bell: .85, flake: .7, pearl: .45, bow: .2 };
 function buildOrnAtlas() {   // 每个装饰物预渲染成贴图集里的一格（128px），GPU 里作为带深度的公告板绘制
   const cell = 128, cols = 8, rows = Math.max(1, Math.ceil(orns.length / cols));
   const cv = document.createElement('canvas'); cv.width = cell * cols; cv.height = cell * rows;
@@ -1959,20 +2109,13 @@ function drawOrn(o, sx, sy, s, lit, flashK) {
   } else if (o.type === 'flake') drawFlake(sx, sy, s * 1.25, time * .008 + o.ph);
   else if (o.type === 'hstar') {   // 镂空的香槟金星
     ORC.save(); ORC.translate(sx, sy); ORC.rotate(Math.sin(time * .01 + o.ph) * .3);
-    const st = (ro, ri, dx = 0, dy = 0) => { ORC.beginPath(); for (let i = 0; i <= 10; i++) { const an = -Math.PI / 2 + i * Math.PI / 5, rr = s * (i % 2 ? ri : ro); ORC.lineTo(dx + Math.cos(an) * rr, dy + Math.sin(an) * rr); } };
-    ORC.globalCompositeOperation = 'source-over'; ORC.lineJoin = 'round';
-    st(1.3, .56, s * .09, s * .11); ORC.strokeStyle = 'rgba(110,74,28,.7)'; ORC.lineWidth = Math.max(1, s * .24); ORC.stroke();
-    const mg = ORC.createLinearGradient(-s, -s, s, s); mg.addColorStop(0, '#fff1d2'); mg.addColorStop(.4, '#e6bd72'); mg.addColorStop(.68, '#9c6e32'); mg.addColorStop(1, '#f2d498');
-    st(1.3, .56); ORC.strokeStyle = mg; ORC.lineWidth = Math.max(1, s * .2); ORC.stroke();
-    st(1.08, .46); ORC.strokeStyle = 'rgba(255,244,220,.45)'; ORC.lineWidth = Math.max(.5, s * .045); ORC.stroke();
+    metalStar(ORC, s, 1.32, .6, .5);
     ORC.restore(); ORC.globalCompositeOperation = 'lighter';
   } else if (o.type === 'pendant') {   // 水晶吊坠：细线 + 菱形晶体 + 切面
     ORC.strokeStyle = 'rgba(232,244,255,.25)'; ORC.lineWidth = .5;
     ORC.beginPath(); ORC.moveTo(sx, sy - s * 3); ORC.lineTo(sx, sy - s * 1.4); ORC.stroke();
     ORC.globalCompositeOperation = 'source-over';
-    ORC.fillStyle = `rgba(${o.c},.26)`; ORC.strokeStyle = 'rgba(214,232,255,.55)'; ORC.lineWidth = .7;
-    ORC.beginPath(); ORC.moveTo(sx, sy - s * 1.4); ORC.lineTo(sx + s * .62, sy - s * .2); ORC.lineTo(sx, sy + s * 1.7); ORC.lineTo(sx - s * .62, sy - s * .2); ORC.closePath(); ORC.fill(); ORC.stroke();
-    ORC.beginPath(); ORC.moveTo(sx - s * .62, sy - s * .2); ORC.lineTo(sx + s * .62, sy - s * .2); ORC.moveTo(sx, sy - s * 1.4); ORC.lineTo(sx + s * .15, sy - s * .2); ORC.lineTo(sx, sy + s * 1.7); ORC.stroke();
+    facetGem(ORC, sx, sy, s * .78, o.c, -s * 1.4, s * 1.7);
     ORC.globalCompositeOperation = 'lighter';
     ORC.fillStyle = 'rgba(255,255,255,.8)'; ORC.fillRect(sx - s * .25, sy - s * .7, 1.2, 1.2);
   } else if (o.type === 'bow') {   // 半透明丝带蝴蝶结
@@ -1983,7 +2126,7 @@ function drawOrn(o, sx, sy, s, lit, flashK) {
     L.moveTo(0, 0); L.quadraticCurveTo(-s * .5, s * 1, -s * .95, s * 2); L.lineTo(-s * .6, s * 1.85); L.quadraticCurveTo(-s * .25, s * 1, 0, 0);
     L.moveTo(0, 0); L.quadraticCurveTo(s * .35, s * 1.1, s * .75, s * 2.05); L.lineTo(s * .4, s * 1.9); L.quadraticCurveTo(s * .15, s * 1.05, 0, 0);
     ORC.fillStyle = `rgba(${o.c},.3)`; ORC.fill(L);
-    ORC.strokeStyle = 'rgba(255,236,200,.8)'; ORC.lineWidth = Math.max(.6, s * .08); ORC.stroke(L);
+    ORC.strokeStyle = 'rgba(255,236,200,.42)'; ORC.lineWidth = Math.max(.6, s * .07); ORC.stroke(L);
     ORC.fillStyle = 'rgba(255,240,215,.9)'; ORC.beginPath(); ORC.arc(0, 0, s * .28, 0, TAU); ORC.fill();
     ORC.restore(); ORC.globalCompositeOperation = 'lighter';
   } else {   // 半透明宝石 / 微型星辰
@@ -2065,7 +2208,7 @@ function drawFlake(x, y, s, sp) {
   ORC.globalAlpha = ga * .55;
   ORC.drawImage(glowSpr([170,210,255]), x - s * 1.4, y - s * 1.4, s * 2.8, s * 2.8);
   ORC.globalAlpha = ga;
-  ORC.strokeStyle = 'rgba(240,248,255,.95)'; ORC.lineWidth = .9; ORC.lineCap = 'round';
+  ORC.lineCap = 'round';
   ORC.beginPath();
   for (let k = 0; k < 6; k++) {
     const a = sp + k * Math.PI / 3, ca = Math.cos(a), sa = Math.sin(a);
@@ -2078,7 +2221,9 @@ function drawFlake(x, y, s, sp) {
       }
     }
   }
-  ORC.stroke();
+  ORC.strokeStyle = 'rgba(140,195,255,.32)'; ORC.lineWidth = Math.max(1.4, s * .16); ORC.stroke();
+  ORC.strokeStyle = 'rgba(236,246,255,.78)'; ORC.lineWidth = .65; ORC.stroke();
+  ORC.fillStyle = 'rgba(255,255,255,.7)'; ORC.beginPath(); ORC.arc(x, y, Math.max(.6, s * .09), 0, TAU); ORC.fill();
 }
 // 星星：香槟金的晶体核心 + 冰蓝外晕 + 多层细腻星芒 + 运动时的能量喷流，克制而精致，不用大白光斑
 function drawStar(x, y, R, vx = 0, vy = 0, energy = 0) {
@@ -2146,22 +2291,21 @@ function pearlSpr(c) {
   PRL.set(key, g); return g;
 }
 // 镂空金属星 / 刻面宝石（替换原来的线框星和平面光点）
+function facetGem(c, x, y, r, col, top, bot) {   // 菱形晶体：上半两面亮、下半两面暗，像真实的切面折光
+  const T = [x, y + top], L = [x - r * .8, y - r * .2], R = [x + r * .8, y - r * .2], B = [x, y + bot], C = [x + r * .12, y - r * .2];
+  const F = (pts, k, a) => { c.fillStyle = `rgba(${col.map(v => Math.min(255, v * k | 0))},${a})`; c.beginPath(); pts.forEach(([u, v]) => c.lineTo(u, v)); c.closePath(); c.fill(); };
+  F([T, L, C], 1.65, .78); F([T, C, R], 1.2, .74); F([L, B, C], .75, .82); F([C, B, R], .5, .86);
+  c.strokeStyle = 'rgba(255,236,242,.3)'; c.lineWidth = .5; c.beginPath(); c.moveTo(T[0], T[1]); c.lineTo(R[0], R[1]); c.lineTo(B[0], B[1]); c.lineTo(L[0], L[1]); c.closePath(); c.stroke();
+}
 function drawJewel(o, sx, sy, s) {
   if (o.type === 'mstar') {
     ORC.save(); ORC.translate(sx, sy); ORC.rotate(Math.sin(time * .01 + o.ph) * .35);
-    ORC.globalCompositeOperation = 'source-over';
-    const pts = []; for (let i = 0; i < 10; i++) { const an = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? s * .55 : s * 1.3; pts.push([Math.cos(an) * rr, Math.sin(an) * rr]); }
-    const g = ORC.createLinearGradient(-s, -s, s, s); g.addColorStop(0, '#fff3d0'); g.addColorStop(.45, '#d9b56e'); g.addColorStop(1, '#7a5a26');
-    ORC.fillStyle = g; ORC.beginPath(); pts.forEach(([a, b]) => ORC.lineTo(a, b)); ORC.closePath(); ORC.fill();
-    ORC.fillStyle = 'rgba(10,20,45,.9)'; ORC.beginPath(); pts.forEach(([a, b]) => ORC.lineTo(a * .55, b * .55)); ORC.closePath(); ORC.fill();   // 镂空
-    ORC.strokeStyle = 'rgba(255,240,200,.7)'; ORC.lineWidth = .6; ORC.beginPath(); pts.forEach(([a, b]) => ORC.lineTo(a, b)); ORC.closePath(); ORC.stroke();
+    metalStar(ORC, s, 1.3, .56, .46);
     ORC.restore(); ORC.globalCompositeOperation = 'lighter';
   } else {   // 刻面宝石：菱形晶体 + 内部亮点
     const r = s * .9;
     ORC.globalCompositeOperation = 'source-over';
-    ORC.fillStyle = `rgba(${o.c},.35)`; ORC.strokeStyle = 'rgba(240,248,255,.8)'; ORC.lineWidth = .6;
-    ORC.beginPath(); ORC.moveTo(sx, sy - r); ORC.lineTo(sx + r * .8, sy - r * .2); ORC.lineTo(sx, sy + r); ORC.lineTo(sx - r * .8, sy - r * .2); ORC.closePath(); ORC.fill(); ORC.stroke();
-    ORC.beginPath(); ORC.moveTo(sx - r * .8, sy - r * .2); ORC.lineTo(sx + r * .8, sy - r * .2); ORC.stroke();
+    facetGem(ORC, sx, sy, r, o.c, -r, r);
     ORC.globalCompositeOperation = 'lighter';
     const g = r * .7; ORC.drawImage(dotSpr(o.c), sx - g, sy - r * .4 - g, g * 2, g * 2);
   }
